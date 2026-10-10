@@ -21,7 +21,8 @@ export default class Network {
             if (path.startsWith("/")) {
                 // Already a StreamForge internal path
                 url = `${Streamforge.endpoint}${path}`;
-            } else {
+            } 
+            else {
                 // Initial video request
                 url = `${Streamforge.endpoint}/streamforge/${path}`;
             }
@@ -30,10 +31,11 @@ export default class Network {
             
              controller = new AbortController();
             this.activeRequests.add(controller);
+            
              timeoutId = setTimeout(() => {
                 //console.trace("TIMEOUT");
-     controller.abort(new Error(`Request timed out after ${timeout}ms: ${path}`));
-}, timeout);
+                    controller.abort(new Error(`Request timed out after ${timeout}ms: ${path}`));
+            }, timeout);
             const response = await fetch(url,{
                 signal: controller.signal
             });

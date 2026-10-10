@@ -40,7 +40,7 @@ export default function bindEvents(errorHandler) {
             errorHandler.clearError();
 
             try {
-                 playStreamer(this);
+                await playStreamer(this);
                 this.loaded = true;
             } catch (error) {
                 // load() already reports fatal errors via errorHandler
@@ -112,6 +112,7 @@ export default function bindEvents(errorHandler) {
         showControls(this);
         hideBuffer(this);
         this.emit("pause");
+        this._onTimeUpdate();
     });
 
     this.video.addEventListener("ended", () => {
@@ -211,7 +212,6 @@ export default function bindEvents(errorHandler) {
             fullscreen: Boolean(document.fullscreenElement)
         });
     });
-
     // -------------------------------------------------------------
     // Global Document Event Listeners
     // -------------------------------------------------------------

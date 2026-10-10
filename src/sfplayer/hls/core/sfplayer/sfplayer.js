@@ -5,8 +5,10 @@ import { MediaEngine } from "../../media/mediaengine.js"
 import { SegmentLoader } from "../../media/medialoader.js"
 import renderStyles from '../css/renderStyles.js'
 import renderHTML from '../HTML/renderHTML.js'
+import renderData from '../HTML/renderData.js'
 import cacheElements from "../cacheElements/cacheElements.js";
 import bindEvents from "../bindEvents/bindEvents.js";
+import playRouter from "../playbackEngine/playRouter.js";
 import { insertQualities, safePlay,updateGeneration, updateBuffer, updateProgress,updateVolumeUI } from "../controlFunctions/controlFunctions.js";
 import { SFPlayerError, SFPlayerErrorHandler } from "../Errorhandling/SFPlayerError.js";
 import getDynamicBufferTarget from "../../../ABR/dynamicBuffer.js"
@@ -25,10 +27,10 @@ class SFPlayer extends HTMLElement {
         this.isBuffering = false;
         this.MASTER_PLAYLIST_TIMEOUT = 5 * 60 * 1000;
         this.errorHandler = new SFPlayerErrorHandler(this);
-
         this.protocol = null;         
         this.manifest = null;        
         this.currentTimeline = [];
+        this.initialQuality = null;
     }
     emit(event, detail = {}) {
         this.dispatchEvent(new CustomEvent(event, { detail, bubbles: true, composed: true }));
@@ -55,17 +57,42 @@ class SFPlayer extends HTMLElement {
         this.init();
 
     }
-getQuality(qualtiy){
-    return this.qualities.find(q => q.index === qualtiy);
+getQuality(quality) {
+    return this.qualities.find(q => q.quality === quality);
 }
 
 setQuality(quality) {
-    const index = this.qualities.findIndex(q => q.index === quality);
-    if (index !== -1) {
-        this.currentQualityIndex = index;
+    const index = this.qualities.findIndex(
+        q => String(q.quality) === String(quality)
+    );
+    if (index === -1) return false;
+
+    this.currentQualityIndex = index;
+
+    if (this.protocol === "sf") {
+        const decider = this.segmentLoader?.qualityDecider;
+        if (!decider) return false;
+
+        const deciderIndex = decider.qualityArray.findIndex(
+            tier => String(tier.quality) === String(quality)
+        );
+        if (deciderIndex < 0 || !decider.setManualQuality(deciderIndex)) return false;
+        return true;
     }
-    
-    this.playQuality(index);
+
+    if (this.protocol === "hls") {
+        return playRouter({
+            player: this,
+            index,
+            status: true,
+            protocol: this.protocol,
+            quality,
+            video: this.getAttribute("video"),
+            manifest: this.manifest
+        });
+    }
+
+    return false;
 }
 getAvailableQualities(){
     return this.qualities.map(q => q.index);
@@ -84,49 +111,51 @@ getAvailableQualities(){
     } else {
         this.PREFECT_BUFFER = 30; // fallback while ABR isn't active yet (e.g. HLS protocol)
     }
- // seconds of lead time before loading next segment
-        
-        let bufferEnd = this.video.currentTime;
+    let previousBufferEnd = null;
+    while (true) {
+        if (this.isSwitchingQuality || !this.segmentLoader || this.segmentLoader.loading) {
+            return;
+            }
 
-for (let i = 0; i < this.video.buffered.length; i++) {
-    const start = this.video.buffered.start(i);
-    const end = this.video.buffered.end(i);
+            let bufferEnd = this.video.currentTime;
+            for (let i = 0; i < this.video.buffered.length; i++) {
+                const start = this.video.buffered.start(i);
+                const end = this.video.buffered.end(i);
 
-    if (
-        this.video.currentTime >= start &&
-        this.video.currentTime <= end
-    ) {
-        bufferEnd = end;
-        break;
-    }
-}
+                if (this.video.currentTime >= start && this.video.currentTime <= end) {
+                    bufferEnd = end;
+                    break;
+                }
+            }
 
-
-        this.bufferedAhead = bufferEnd - this.video.currentTime;
-console.log("bufferAhead: " + this.bufferedAhead);
-
-            if (this.segmentLoader.loading) return;
-
-           
-
-            if (this.bufferedAhead > this.PREFECT_BUFFER) return;
+            this.bufferedAhead = bufferEnd - this.video.currentTime;
+            console.log("bufferAhead: " + this.bufferedAhead);
+            if (this.bufferedAhead >= this.PREFECT_BUFFER) return;
+            if (previousBufferEnd !== null && bufferEnd <= previousBufferEnd + 0.05) {
+                console.warn("[SFPlayer] Stopping buffer fill because the buffered range did not grow.", {
+                    previousBufferEnd,
+                    bufferEnd,
+                    segmentIndex: this.segmentLoader.currentSegment,
+                });
+                return;
+            }
+            previousBufferEnd = bufferEnd;
 
             const nextIndex = this.segmentLoader.currentSegment;
             const nextSegment = this.currentTimeline[nextIndex];
-
-            if (!nextSegment) return; // playlist ended, nothing left to load
+            if (!nextSegment) return;
 
             try {
                 const loaded = await this.segmentLoader.loadNext();
+                if (!loaded) {
+                    this.emit("timeupdate", {
+                        currentTime: this.video.currentTime,
+                        buffered: this.video.buffered,
+                    });
+                    return;
+                }
 
-                if (loaded) {
-                    this.loadedDuration += nextSegment.duration;
-                } else {
-          
-                this.emit("timeupdate",{
-                    currentTime: this.video.currentTime,
-                    buffered: this.video.buffered,
-                  })}
+                this.loadedDuration += nextSegment.duration;
             } catch (err) {
                 // A switch deliberately aborts an old-rendition request. It
                 // must not turn into a fatal error while the new one starts.
@@ -140,21 +169,20 @@ console.log("bufferAhead: " + this.bufferedAhead);
                         err
                     )
                 );
+                return;
             }
-
-        };
-
-    init() {
-        this.render();
-        this._onTimeUpdate = () => {
-            this.#onTimeUpdate();
-            updateBuffer(this);
+        }
+    }
+            
+            init() {
+                this.render();
+                this._onTimeUpdate = () => {
+                    this.#onTimeUpdate();
+                    updateBuffer(this);
             updateProgress(this)
         };
         this._onWaitingForBuffer = () => this.#onTimeUpdate();
         this.video.addEventListener("timeupdate", this._onTimeUpdate);
-        // Playback emits no timeupdate while stalled, so this is needed to
-        // resume loading after a switch that exhausts the buffered range.
         this.video.addEventListener("waiting", this._onWaitingForBuffer);
     }
 
@@ -163,13 +191,19 @@ console.log("bufferAhead: " + this.bufferedAhead);
             ${renderStyles()}
             ${renderHTML()}
             `;
-            
-            
             cacheElements.call(this);
             
             this.#initializeAttributes();
             bindEvents.call(this, this.errorHandler);
+            this.metadataLoadError = null;
+            this.metadataPromise = renderData(this).catch(error => {
+                this.metadataLoadError = error;
+            });
+            
+            
+            
     }
+    
 
 
 

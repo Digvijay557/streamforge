@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { getVideoInfo } = require("../transcoder/ffprobe");
 
 const MIME_TYPES = {
     ".m3u8": "application/vnd.apple.mpegurl",
@@ -16,12 +17,17 @@ async function cacheHandler(req, res, config = {}) {
     }
 
     const cacheFile = path.join(config.cache, relativePath);
-    console.log("usw", cacheFile);
+    console.log("usssssw", cacheFile);
     
     console.log(!fs.existsSync(cacheFile));
+    console.log(path.join(config.source,relativePath.split("\\")[0]));
     
     if (!fs.existsSync(cacheFile)) {
-        return false;
+        // if(relativePath.endsWith("meta.sf")){
+        //     getVideoInfo();
+        // }else{
+            return false;
+        // }
     }
 
     const ext = path.extname(cacheFile);

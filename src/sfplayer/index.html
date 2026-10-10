@@ -3,6 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <title>SFPlayer Test</title>
+<style>
+    body{
+        background: #ffd500;
+    }
+</style>
+
+
 </head>
 <body>
 <!-- <h1>hi baby</h1> -->
@@ -11,10 +18,12 @@
 
 <script type="module">
     import { Streamforge } from "./hls/core/streamforge.js";
-    import "./hls/core/sfplayer/sfplayer.js";
+
     Streamforge.init({
         endpoint: "http://localhost:3000"
     });
+
+    await import("./hls/core/sfplayer/sfplayer.js");
 </script>
 
 </body>

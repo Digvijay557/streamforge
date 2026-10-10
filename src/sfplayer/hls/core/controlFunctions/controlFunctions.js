@@ -1,10 +1,9 @@
 // ==========================================================
 // Playback Control
 // ==========================================================
-
+import BufferMonitor from "../../../ABR/BufferMoniter.js";
 import { SFPlayerError } from "../Errorhandling/SFPlayerError.js";
 import playRouter from "../playbackEngine/playRouter.js";
-import playQuality from "../playbackEngine/playStreamer.js";
 // import {Gprogess} from "../cacheElements/cacheElements.js"
 export function togglePlay(player) {
     if (player.video.paused) {
@@ -344,29 +343,89 @@ export function hideControls(player) {
 }
 
 export function insertQualities(player) {
-    
-    player.qualitiescont.innerHTML = player.qualities
+    const autoQuality = player.protocol === "sf"
+        ? '<div class="quality AutoQuality active" data-quality-mode="auto">Auto</div>'
+        : "";
+
+    player.qualitiescont.innerHTML = autoQuality + player.qualities
         .map(chunk => `<div class="quality" data-index="${chunk.index}">${chunk.quality}p</div>`)
         .join("");
 
-    const qualities = player.root.querySelectorAll(".quality");
-    console.log("awdau: "+ player.protocol);
+    const autoButton = player.qualitiescont.querySelector('[data-quality-mode="auto"]');
+    autoButton?.addEventListener("click", () => {
+        const decider = player.segmentLoader?.qualityDecider;
+        if (!decider) return;
+
+        decider.setAutoMode();
+        autoButton.classList.add("active");
+        player.qualitiescont.querySelectorAll("[data-index]").forEach(item => {
+            item.classList.remove("active");
+        });
+    });
+
+    const qualities = player.qualitiescont.querySelectorAll("[data-index]");
     qualities.forEach(q => {
-        q.addEventListener("click", () => {
-            // console.log("aswdad"+ );
-            
-           playRouter({
-    player,
-    index: Number(q.dataset.index),
-    status: true,
-    protocol: player.protocol,
-    quality: player.qualities[Number(q.dataset.index)].quality,
-    video: player.getAttribute("video"),   // ✅ string, matches what playNative expects
-    manifest: player.manifest
-}).catch((err) => {
-    console.error("Quality switch failed:", err);   // also stop swallowing errors silently while debugging
-});      
-            ;
+        q.addEventListener("click", async () => {
+            const menuIndex = Number(q.dataset.index);
+            const selected = player.qualities[menuIndex];
+            if (!selected) return;
+
+            if (player.protocol === "sf") {
+                const decider = player.segmentLoader?.qualityDecider;
+                if (!decider) return;
+
+                // The menu follows manifest order (usually highest to lowest),
+                // while the ABR ladder is sorted by bitrate (lowest to highest).
+                // Resolve by rendition ID instead of reusing the unrelated menu index.
+                const deciderIndex = decider.qualityArray.findIndex(
+                    tier => String(tier.quality) === String(selected.quality)
+                );
+                if (deciderIndex < 0) return;
+
+                if (decider.currentQualityIndex === deciderIndex) return;
+                const nextBufferedSegment = BufferMonitor.getNextBufferedSegment(
+                    player.video,
+                    player.currentTimeline
+                );
+                if (!nextBufferedSegment) {
+                    console.warn("[SFPlayer] Cannot switch quality because no buffered segment follows the playing segment.");
+                    return;
+                }
+
+                if (player.segmentLoader.loading) {
+                    console.warn("[SFPlayer] Cannot switch quality while a segment is loading.");
+                    return;
+                }
+
+                try {
+                    await player.media.remove(nextBufferedSegment.start, Infinity);
+                } catch (err) {
+                    player.errorHandler?.handleFatalError(err);
+                    return;
+                }
+
+                player.segmentLoader.seekToSegment(nextBufferedSegment.index);
+                if (!decider.setManualQuality(deciderIndex)) return;
+                autoButton?.classList.remove("active");
+                q.classList.add("active");
+                player.currentQualityIndex = menuIndex;
+                return;
+            }
+
+            // HLS has no QualityDecider; it switches by manifest variant index.
+            try {
+                await playRouter({
+                    player,
+                    index: menuIndex,
+                    status: true,
+                    protocol: player.protocol,
+                    quality: selected.quality,
+                    video: player.getAttribute("video"),
+                    manifest: player.manifest
+                });
+            } catch (err) {
+                player.errorHandler?.handleFatalError(err);
+            }
         });
     });
 }

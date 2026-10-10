@@ -1,0 +1,24 @@
+import { insertQualities } from "../controlFunctions/controlFunctions.js";
+import detectinitialNetwork from "../util/detectinitialNetwork.js";
+import request from "../util/request.js";
+
+export default async function renderData(player){
+    const video = player.getAttribute("video");
+    if (!video) return;
+
+    const metadataResponse = await request(
+        player,
+        `/streamforge/metadata/${encodeURIComponent(video)}`,
+        "Video metadata"
+    );
+    const metaData = await metadataResponse.json();
+
+    player.qualities = metaData.qualities.map((quality, index) => ({
+        index,
+        quality,
+        bitrate: metaData.qualityBitrates?.[quality],
+    }));
+    
+    insertQualities(player);
+    await detectinitialNetwork(player);
+}

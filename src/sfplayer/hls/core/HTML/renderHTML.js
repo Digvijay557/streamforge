@@ -67,9 +67,7 @@ export default function renderHTML() {
                             <button class="sf-pip-btn">🥕 Pic-in-Pic (PiP)</button>
                         </div>
                         <div class="sub-controls">
-                            <div class="qualities sub-controlsM">
-                                <div class="quality"></div>
-                            </div>
+                            <div class="qualities sub-controlsM"></div>
                             <div class="speedMenu sub-controlsM" >
                                 <div class="speedx" data-speed = "2">2x</div>
                                 <div class="speedx" data-speed = "1.75">1.75x</div>

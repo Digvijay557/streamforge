@@ -9,6 +9,30 @@ function getSegmentDurations(m3u8FilePath) {
         .map(line => parseFloat(line.split(':')[1]));
 }
 
+function getAverageBandwidth(segmentDirectory, duration) {
+    if (!Number.isFinite(duration) || duration <= 0) {
+        throw new Error(`Invalid video duration for bitrate calculation: ${duration}`);
+    }
+
+    let totalBytes = 0;
+    let segmentCount = 0;
+
+    for (const entry of fs.readdirSync(segmentDirectory, { withFileTypes: true })) {
+        if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== ".m4s") {
+            continue;
+        }
+
+        totalBytes += fs.statSync(path.join(segmentDirectory, entry.name)).size;
+        segmentCount++;
+    }
+
+    if (segmentCount === 0) {
+        throw new Error(`No media segments found in ${segmentDirectory}`);
+    }
+
+    return Math.ceil((totalBytes * 8) / duration);
+}
+
     const QUALITY_INFO = {
     1080: { width: 1920, height: 1080, bandwidth: 5000000 },
     720:  { width: 1280, height: 720,  bandwidth: 2800000 },
@@ -48,20 +72,28 @@ if (segmentDurations.length > MAX_SEGMENTS) {
         if(!info){
             throw new Error(`Unsupported quality: ${quality}`);
         }
+        const qualitySegmentDirectory = path.join(
+            ".streamforge",
+            videoName,
+            quality.toString()
+        );
         manifest.qualities.push({
             id: quality,
-            ...info
+            ...info,
+            bandwidth: getAverageBandwidth(qualitySegmentDirectory, duration)
         });
     }
 
         fs.writeFileSync(
         path.join(".streamforge", videoName, "manifest.sf"),
         JSON.stringify(manifest, null, 2)
+        
     );
     return true;
 
 }
 
 module.exports = {
-    generateManifest
+    generateManifest,
+    QUALITY_INFO
 };

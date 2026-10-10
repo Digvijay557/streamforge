@@ -17,8 +17,6 @@ async function videoHandler(req, res, config = {}) {
         }else{
             videoname = `${result.vidsrc.split("-")[0]}`
         }
-       
-        
         
         
         const sourcePath = path.join(config.source, videoname);
@@ -34,10 +32,15 @@ async function videoHandler(req, res, config = {}) {
     const check = await validate(path.join(config.cache, videoName));
 
     if (!check) {
-        await fsp.rm(path.join(config.cache, videoName), {
-            recursive: true,
-            force: true
-        });
+        const cacheDirectory = path.join(config.cache, videoName);
+        const cachedEntries = await fsp.readdir(cacheDirectory, { withFileTypes: true })
+            .catch((err) => err.code === "ENOENT" ? [] : Promise.reject(err));
+        await Promise.all(cachedEntries
+            .filter((entry) => entry.name !== "meta.sf")
+            .map((entry) => fsp.rm(path.join(cacheDirectory, entry.name), {
+                recursive: true,
+                force: true
+            })));
         console.log("deleting existing files");
         
 

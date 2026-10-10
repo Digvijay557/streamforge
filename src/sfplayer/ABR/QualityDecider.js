@@ -5,12 +5,16 @@ export default class QualityDecider {
         this.currentQualityIndex = 0;
         this.lastSwitchTime = 0;
         this.qualityArray = qualityLadder;
-        this.BufferMonitor = new BufferMonitor();
+        this.Auto = true
     }
 
-   decideNextQuality(video, bandwidthEstimate) {
+   decideNextQuality(video, bandwidthEstimate, segmentDurationSeconds) {
+    if (this.Auto !== true) return this.result();
+    console.log("buff:");
     const bufferAhead = BufferMonitor.getBufferAheadSeconds(video);
-    const sustainableIndex = this.#findSustainableTier(bandwidthEstimate);
+    console.log("buff:" + bufferAhead);
+    
+    const sustainableIndex = this.#findSustainableTier(bandwidthEstimate, segmentDurationSeconds, bufferAhead);
 
     // Zone 1: emergency — ignores cooldown, always jumps to sustainable tier
     if (bufferAhead < 10) {
@@ -18,18 +22,18 @@ export default class QualityDecider {
             this.currentQualityIndex = sustainableIndex;
             this.lastSwitchTime = performance.now();
         }
-        return this.#result();
+        return this.result();
     }
 
     const now = performance.now();
     const inCooldown = now - this.lastSwitchTime < 5000;
-    if (inCooldown) return this.#result();
+    if (inCooldown) return this.result();
 
     // Zone 2: upgrade — buffer healthy, bandwidth supports jumping up
     if (bufferAhead > 20 && sustainableIndex > this.currentQualityIndex) {
         this.currentQualityIndex = sustainableIndex;
         this.lastSwitchTime = performance.now();
-        return this.#result();
+        return this.result();
     }
 
     // Zone 3: proactive downgrade — bandwidth can no longer sustain current tier
@@ -38,28 +42,44 @@ export default class QualityDecider {
         this.lastSwitchTime = performance.now();
     }
 
-    return this.#result();
+    return this.result();
 }
 
-#findSustainableTier(bandwidthEstimate) {
+#findSustainableTier(bandwidthEstimate, segmentDurationSeconds, bufferAhead) {
+    if (!Number.isFinite(segmentDurationSeconds)) segmentDurationSeconds = 6;
     if (bandwidthEstimate === null) return 0;
     for (let i = this.qualityArray.length - 1; i >= 0; i--) {
         if (bandwidthEstimate >= this.qualityArray[i].bitrate * 1.3) {
-            return i;
+            if(segmentDurationSeconds*this.qualityArray[i].bitrate/bandwidthEstimate <= bufferAhead-5){
+                return i;
+            }else{
+                console.log("thats too much uwu");
+                
+            }
         }
     }
     return 0;
 }
 
-#result() {
+result() {
     return {
         index: this.currentQualityIndex,
         quality: this.qualityArray[this.currentQualityIndex].quality
-    };
+    }
 }
 
     setManualQuality(index) {
+        if (!Number.isInteger(index) || index < 0 || index >= this.qualityArray.length) {
+            return false;
+        }
+        this.Auto = false;
         this.currentQualityIndex = index;
         this.lastSwitchTime = performance.now();
+        return true;
     }
+    setAutoMode() {
+    this.Auto = true;
+    
+    this.lastSwitchTime = performance.now(); // avoid an instant switch right after re-enabling
+}
 }

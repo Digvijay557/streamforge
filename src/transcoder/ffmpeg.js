@@ -12,23 +12,7 @@ const FFMPEG_TIMEOUT_MS = 30 * 60 * 1000; // 30 min hard ceiling per rendition
 const FFMPEG_MAX_BUFFER = 1024 * 1024 * 20; // 20MB for stdout/stderr capture
 const ALLOWED_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v']);
 const { spawn } = require("child_process");
-function planQualities(height) {
-    if (!Number.isFinite(height) || height <= 0) {
-        throw new Error(`Invalid source height: ${height}`);
-    }
 
-    const LADDER = [1080, 720, 480, 360, 240, 144];
-    
-    
-        const qualities = LADDER.filter((q) => height >= q);
-        
-
-    if (qualities.length === 0) {
-        qualities.push(height);
-    }
-
-    return qualities;
-}
 
 async function ensureDir(dirPath) {
     await fsp.mkdir(dirPath, { recursive: true });
@@ -177,6 +161,8 @@ async function generateHLSforQuality(videoPath, quality, outputDir, onProgress) 
 
     });
 }
+
+
 module.exports.generateHLS = async function generateHLS(filepath, videoPath,retry =0) {
     emitProgress(videoPath,{
             stage:"Starting....",
@@ -185,21 +171,46 @@ module.exports.generateHLS = async function generateHLS(filepath, videoPath,retr
   
     await assertReadableVideoFile(filepath);
 
-    let vidinfo;
-    try {
-        vidinfo = await getVideoInfo(filepath);
-    } catch (err) {
-        throw new Error(`Failed to read video metadata for ${filepath}: ${err.message}`);
-    }
-    
-    if (!vidinfo || !vidinfo.video || !Number.isFinite(vidinfo.video.height)) {
-        throw new Error(`No usable video stream found in ${filepath}`);
-    }
-    const duration = Number(vidinfo.format.duration);
-    const qualities = planQualities(vidinfo.video.height);
     const videoName = path.parse(filepath).name;
-    const videoRoot = path.join('.streamforge', videoName);
+    const metaPath = path.join('.streamforge', videoName, 'meta.sf');
+    let vidinfo;
+
+    await ensureDir(path.dirname(metaPath));
+
+
+    if (fs.existsSync(metaPath)) {
+        console.log("exist already");
+        
+        try {
+            vidinfo = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        } catch (err) {
+            throw new Error(`Failed to read cached metadata for ${filepath}: ${err.message}`);
+        }
+    } else {
+        try {
+            vidinfo = await getVideoInfo(filepath);
+            await fsp.writeFile(metaPath, JSON.stringify(vidinfo, null, 2), 'utf8');
+        } catch (err) {
+            throw new Error(`Failed to read video metadata for ${filepath}: ${err.message}`);
+        }
+    }
+
+    if (
+    !vidinfo ||
+    !Number.isFinite(Number(vidinfo.duration)) ||
+    !Array.isArray(vidinfo.qualities) ||
+    vidinfo.qualities.length === 0
+) {
+    throw new Error(`No usable video metadata found in ${filepath}`);
+}
+
+const duration = Number(vidinfo.duration);
+const qualities = vidinfo.qualities;
+const videoRoot = path.join('.streamforge',videoName);
+console.log(videoRoot);
+
     
+   console.log("uwwwwwu");
    
    
     emitProgress(videoPath,{
@@ -207,9 +218,7 @@ module.exports.generateHLS = async function generateHLS(filepath, videoPath,retr
         percent: 0*100
     })
     await ensureDir('.streamforge');
-    
     // Start clean so old segments from a previous run don't mix with new ones.
-    await removeDirSafely(videoRoot);
     await ensureDir(videoRoot);
     let protocol;
     let lastPercent = -1;

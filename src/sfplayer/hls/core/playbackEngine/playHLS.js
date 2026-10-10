@@ -117,7 +117,8 @@ import { SFPlayerError } from "../Errorhandling/SFPlayerError.js";
     },
     "hls",
     variantPlaylist
-);  
+);
+
     } else {
         // SegmentLoader reads `playlist`; `source` was never consumed.
         player.segmentLoader.setPlaylist(variantPlaylist);

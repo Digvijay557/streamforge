@@ -1,17 +1,21 @@
 import request from '../util/request.js'; 
 import parsePlaylistSafe from '../util/parser.js'
-import detectNativeHLS from '../util/detectNative.js'
 import { insertQualities, updateGeneration } from '../controlFunctions/controlFunctions.js';
 import { Streamforge } from '../streamforge.js';
-
-let protocol;
+import { checkBrowserSupport } from '../../network/checkBrowserSupport.js';
+import { SFPlayerError } from '../Errorhandling/SFPlayerError.js';
 
  export default async function getENV(player) {
+        await player.metadataPromise;
+        if (player.metadataLoadError) {
+            throw player.metadataLoadError;
+        }
+
         player.network.abortAll()
 
         
         const video = player.getAttribute("video");
-        // console.log("awdjajd" + video.name);
+        console.log("awdjajd" + video);
         
         
         
@@ -33,8 +37,7 @@ let protocol;
     
 }
 
-const nativeHLS = await detectNativeHLS(
-    `${Streamforge.endpoint}/streamforge/test/master.m3u8`)
+const nativeHLS = checkBrowserSupport().playback.nativeHLS;
 let change;
 
 console.log("nativity: " + nativeHLS);
@@ -67,10 +70,10 @@ console.log("nativity: " + nativeHLS);
                 player.qualities = manifest.qualities.map((q, i) => ({
                     index: i,
                     quality: q.id,
-            
+                    bitrate: q.bandwidth,
                 }));
         
-        insertQualities(player);
+        
         player.manifest = manifest;
         player.protocol = "sf"
         break;
@@ -84,9 +87,10 @@ console.log("nativity: " + nativeHLS);
         player.masterPlaylist = parsed;
         player.qualities = parsed.qualities.map((q, i) => ({
         index: i,
-        quality: q
+        quality: q,
+        bitrate: parsed.variants[i]?.bandwidth,
         }));
-        insertQualities(player);
+        
         player.protocol = "hls"
         break;
     }
@@ -94,14 +98,18 @@ console.log("nativity: " + nativeHLS);
         console.error("Unsupported:", contentType);
     throw player.errorHandler.handleFatalError( new Error("Unsupported protocol"));
     }
-    console.log("uwuw" + protocol);
+    insertQualities(player);
+    console.log("uwuw" + player.protocol);
+    const initialQuality = player.qualities.find(
+        quality => String(quality.quality) === String(player.initialQuality)
+    ) ?? player.qualities[0];
     
     return{
         player: player,
-        index: 0,
+        index: initialQuality.index,
         protocol: player.protocol,
         status: false,
-        quality: player.qualities[0].quality,
+        quality: initialQuality.quality,
         video: video,
         manifest: player.manifest
     }

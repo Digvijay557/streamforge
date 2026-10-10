@@ -1,6 +1,27 @@
 const { exec } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const { QUALITY_INFO } = require("./manifest");
 
-async function getVideoInfo(videoPath) {
+function planQualities(height) {
+    if (!Number.isFinite(height) || height <= 0) {
+        throw new Error(`Invalid source height: ${height}`);
+    }
+
+    const LADDER = [1080, 720, 480, 360, 240, 144];
+    
+    
+        const qualities = LADDER.filter((q) => height >= q);
+        
+
+    if (qualities.length === 0) {
+        qualities.push(height);
+    }
+
+    return qualities;
+}
+
+async function getVideoInfo(videoPath, cacheDirectory = ".streamforge") {
 
     const command =
         `ffprobe -v quiet -print_format json -show_format -show_streams "${videoPath}"`;
@@ -19,25 +40,47 @@ async function getVideoInfo(videoPath) {
             try {
                 if  (!stdout.trim())return reject(new Error('ffprobe returned no output'));
 
-                const info = JSON.parse(stdout);
+                let info;
+                try {
+                    info = JSON.parse(stdout);
+                } catch (err) {
+                    console.error("[StreamForge] Invalid ffprobe JSON output:", err.message);
+                    return reject(err);
+                }
+
+                const videoName = path.parse(videoPath).name;
                 const video = (info.streams || []).find(stream => stream.codec_type === 'video') || null;
                 const audio = (info.streams || []).find(stream => stream.codec_type === 'audio') || null;
-
                 if (!video && !audio) {
-    return reject(
-        new Error("Video or audio stream not found.")
-    );
-}
+                    return reject(new Error("Video or audio stream not found."));
+                }
 
-                resolve({
-                    video,
-                    audio,
-                    format: info.format || null
-                });
+                const meta = {
+                    videoName,
+                    duration: info.format && info.format.duration,
+                    qualities: video ? planQualities(video.height) : [],
+                };
+                meta.qualityBitrates = Object.fromEntries(
+                    meta.qualities
+                        .filter(quality => QUALITY_INFO[quality])
+                        .map(quality => [quality, QUALITY_INFO[quality].bandwidth])
+                );
+                console.log("meta uwu:" + meta);
+                console.log(meta);
+                const metaDirectory = path.join(cacheDirectory, videoName);
+                fs.mkdirSync(metaDirectory, { recursive: true });
+                fs.writeFileSync(
+                    path.join(metaDirectory, "meta.sf"),
+                    JSON.stringify(meta, null, 2)
+                );
+
+                resolve(
+                    meta
+                );
             } catch (err) {
-    console.error("[StreamForge] Invalid ffprobe JSON output");
-    reject(err);
-}
+                console.error("[StreamForge] Failed to process ffprobe output:", err.message);
+                reject(err);
+            }
 
         });
 

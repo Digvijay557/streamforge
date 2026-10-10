@@ -81,6 +81,10 @@ export default async function playSF(player ,manifest, quality, isLoaded) {
     .map(q => ({ quality: q.id, bitrate: q.bandwidth }))
     .sort((a, b) => a.bitrate - b.bitrate);
 
+
+    console.log("Quality ladder:", qualityLadder);
+    
+
     player.segmentLoader = new SegmentLoader(
         player.network,
         player.media,
@@ -93,6 +97,13 @@ export default async function playSF(player ,manifest, quality, isLoaded) {
         player.video,      // ← NEW: 7th arg
         qualityLadder       // ← NEW: 8th arg
     );
+
+    if (player.initialBandwidthSample) {
+        const { bytes, durationMs } = player.initialBandwidthSample;
+        player.segmentLoader.bandwidthEstimator.recordSegmentDownload(bytes, durationMs);
+        player.segmentLoader.skipNextQualityDecision = true;
+    }
+    
 } else {
     player.segmentLoader.quality = quality;
 }

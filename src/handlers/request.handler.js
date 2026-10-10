@@ -4,6 +4,7 @@ const videoHandler = require("./video.handler");
 const cacheHandler = require("./cache.handler");
 const progressHandler = require("./progress.handler");
 const testHandler = require("./test.handler")
+const metadataHandler = require("./metadata.handler");
 
 async function requesthandler(req, res, next, config = {}) {
     console.log(req.path);
@@ -17,6 +18,10 @@ async function requesthandler(req, res, next, config = {}) {
         console.log("test halde");
         
         return testHandler(req,res);
+    }
+
+    if (isMetadataRequest(req)) {
+        return metadataHandler(req, res, config);
     }
 
     if (isCacheRequest(req)) {
@@ -35,6 +40,10 @@ function isCacheRequest(req) {
 }
 function isTestRequest(req) {
     return req.path.startsWith("/test/");
+}
+
+function isMetadataRequest(req) {
+    return req.path.startsWith("/metadata/");
 }
 
 function isProgressRequest(req) {
