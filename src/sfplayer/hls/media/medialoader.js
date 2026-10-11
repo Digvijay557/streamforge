@@ -151,6 +151,9 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
                 const startTime = performance.now();
                 const { controller, response } = await this.network.request(url);
                 if (!response) {
+
+
+                    
                     throw new Error("No HTTP response received for segment request");
                 }
 
