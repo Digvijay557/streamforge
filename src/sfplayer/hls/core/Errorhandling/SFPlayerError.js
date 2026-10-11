@@ -83,6 +83,12 @@ export class SFPlayerErrorHandler {
         return sfError;
     }
 
+    showError(message) {
+        if (!this.player.errorBanner) return;
+        this.player.errorBanner.classList.remove("hidden");
+        this.player.errorBanner.textContent = message;
+    }
+
     /**
      * Clears error states and hides UI banners.
      */
@@ -99,6 +105,7 @@ export class SFPlayerErrorHandler {
     async retry() {
         this.clearError();
 
+        this.player.segmentLoader?.destroy();
         this.player.segmentLoader = null;
         this.player.media = null;
 

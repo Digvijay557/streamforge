@@ -2,7 +2,7 @@ import request from "./request.js";
 
   export default async function detectinitialNetwork(player,timeout = 5000) {
       const startTime = performance.now();
-      const response = await request(player,`/streamforge/test/144/segment_000.m4s`, "test file", timeout);
+      const response = await request(player,`/streamforge/test/test.m4s`, "test file", timeout);
       const bytes = await response.arrayBuffer();
       const durationMs = performance.now() - startTime;
         const bandwidthEstimate = durationMs > 0

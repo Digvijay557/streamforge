@@ -5,7 +5,8 @@ export default class QualityDecider {
         this.currentQualityIndex = 0;
         this.lastSwitchTime = 0;
         this.qualityArray = qualityLadder;
-        this.Auto = true
+        this.Auto = true;
+        this.aborted = false;
     }
 
    decideNextQuality(video, bandwidthEstimate, segmentDurationSeconds) {
@@ -15,6 +16,16 @@ export default class QualityDecider {
     console.log("buff:" + bufferAhead);
     
     const sustainableIndex = this.#findSustainableTier(bandwidthEstimate, segmentDurationSeconds, bufferAhead);
+
+    if (this.aborted) {
+        this.aborted = false;
+        this.currentQualityIndex = Math.max(
+            0,
+            Math.min(sustainableIndex, this.currentQualityIndex - 1)
+        );
+        this.lastSwitchTime = performance.now();
+        return this.result();
+    }
 
     // Zone 1: emergency — ignores cooldown, always jumps to sustainable tier
     if (bufferAhead < 10) {
@@ -73,6 +84,7 @@ result() {
             return false;
         }
         this.Auto = false;
+        this.aborted = false;
         this.currentQualityIndex = index;
         this.lastSwitchTime = performance.now();
         return true;
@@ -82,4 +94,13 @@ result() {
     
     this.lastSwitchTime = performance.now(); // avoid an instant switch right after re-enabling
 }
+    requestChange(incdec){
+        if (!Number.isInteger(incdec) || incdec >= this.qualityArray.length) {
+            return false;
+        }
+        this.currentQualityIndex += incdec ; 
+        this.setAutoMode();
+        this.lastSwitchTime = performance.now();
+    }
+
 }

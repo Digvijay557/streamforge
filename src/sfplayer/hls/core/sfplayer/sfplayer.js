@@ -37,6 +37,8 @@ class SFPlayer extends HTMLElement {
     }
 
     disconnectedCallback() {
+        this.segmentLoader?.destroy();
+        this.segmentLoader = null;
         this.network.abortAll();
         // Prevent keydown listener leak — every mounted <sf-player>
         // was previously stacking a global document listener that
@@ -132,6 +134,12 @@ getAvailableQualities(){
             console.log("bufferAhead: " + this.bufferedAhead);
             if (this.bufferedAhead >= this.PREFECT_BUFFER) return;
             if (previousBufferEnd !== null && bufferEnd <= previousBufferEnd + 0.05) {
+                console.log(
+                    [...Array(this.video.buffered.length)].map((_, i) =>
+                        [this.video.buffered.start(i), this.video.buffered.end(i)]
+                    ),
+                    this.segmentLoader.currentSegment
+                );
                 console.warn("[SFPlayer] Stopping buffer fill because the buffered range did not grow.", {
                     previousBufferEnd,
                     bufferEnd,

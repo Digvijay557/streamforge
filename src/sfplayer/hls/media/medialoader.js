@@ -20,11 +20,11 @@ export class SegmentLoader {
         this.playlist = SOURCE;
 
         this.currentSegment = 0;
-        this.MAX_RETRIES = 5;
         this.loading = false;
+        this.destroyed = false;
         this.quality = quality;
         this.avgdownloadtime = 0;
-
+        
         this.video = video;
 
         // ABR only wired for "sf" protocol — HLS variant switching works
@@ -66,30 +66,38 @@ export class SegmentLoader {
     }
 
     seekToSegment(segment = 0) {
+        if (this.qualityDecider) this.qualityDecider.aborted = false;
         const target = Number.isFinite(segment) ? Math.floor(segment) : 0;
+        if(target == this.currentSegment)return;    
         this.currentSegment = this.segmentCount === 0
             ? 0
             : Math.max(0, Math.min(target, this.segmentCount - 1));
     }
+    #sleep = (retry) => new Promise(resolve => setTimeout(resolve, Math.min(1000 * 2 ** (retry - 1), 10000)));
 
 async loadNext() {
-    let lastError;
-
     if (this.loading) return false;
-    if (this.currentSegment >= this.segmentCount) return false;
+if (this.destroyed) return false;
+if (this.currentSegment >= this.segmentCount) return false;
 
-    this.loading = true;
-    const skipNextQualityDecision = this.skipNextQualityDecision;
+this.loading = true;
+const requestedSegment = this.currentSegment;
+const skipNextQualityDecision = this.skipNextQualityDecision;
     this.skipNextQualityDecision = false;
 
     try {
-        for (let attempt = 1; attempt <= this.MAX_RETRIES; attempt++) {
+        for (let attempt = 1; ; attempt++) {
+            let abandoned = false;
             try {
+                const index = requestedSegment;
+                const segment = this.playlist.segments[index];
+                const segmentDurationSeconds = typeof segment === "number"
+                    ? segment
+                    : Number(segment?.duration);
+
                 // ── ABR: decide quality BEFORE building the URL ──────────
                 if (this.qualityDecider && this.video && !skipNextQualityDecision) {
                     const bandwidthEstimate = this.bandwidthEstimator.getBandwidthEstimate();
-                    const segment = this.playlist.segments[this.currentSegment];
-                    const segmentDurationSeconds = typeof segment === "number" ? segment : Number(segment?.duration);
                     console.log("uwuuwuw: " + segmentDurationSeconds);
                     
                     const bufferAheadSeconds = BufferMonitor.getBufferAheadSeconds(this.video);
@@ -134,18 +142,98 @@ async loadNext() {
                 }
                 // ──────────────────────────────────────────────────────────
 
-                let index = this.currentSegment;
+                if (this.destroyed || this.currentSegment !== requestedSegment) return false;
+
                 const url = this.getSegmentURL(index);
 
                 this.onSegmentRequest?.(index);
 
-                
                 const startTime = performance.now();
-                const { response } = await this.network.request(url);
-                const bytes = await response.arrayBuffer();
-                const durationMs = performance.now() - startTime;
-                console.log("DuratoinM: " + durationMs);
-                
+                const { controller, response } = await this.network.request(url);
+                if (!response) {
+                    throw new Error("No HTTP response received for segment request");
+                }
+
+                let bytes;
+                let durationMs = 0;
+                const header = Number(response.headers.get("Content-Length"));
+                const estimatedBitrate = this.qualityDecider
+                    ?.qualityArray[this.qualityDecider.currentQualityIndex]?.bitrate;
+                const estimatedTotal = Number.isFinite(estimatedBitrate) && Number.isFinite(segmentDurationSeconds)
+                    ? estimatedBitrate * segmentDurationSeconds / 8
+                    : 0;
+                const total = Number.isFinite(header) && header > 0 ? header : estimatedTotal;
+                let received = 0;
+                let cancelTimer;
+
+                const checkForSlowDownload = () => {
+                    if (
+                        abandoned ||
+                        !this.qualityDecider?.Auto ||
+                        this.destroyed ||
+                        this.currentSegment !== requestedSegment ||
+                        this.qualityDecider.currentQualityIndex <= 0 ||
+                        this.currentSegment <= 1
+                    ) {
+                        return;
+                    }
+
+                    const elapsedMs = performance.now() - startTime;
+                    if (elapsedMs <= 2000 || total <= 0 || received / total >= 0.8) return;
+
+                    const speedBps = received > 0 ? received * 8 * 1000 / elapsedMs : 0;
+                    const timeLeft = speedBps > 0
+                        ? Math.max(total - received, 0) / (speedBps / 8)
+                        : Infinity;
+                    const bufferNow = BufferMonitor.getBufferAheadSeconds(this.video);
+                    if (timeLeft <= bufferNow - 5) return;
+
+                    abandoned = true;
+                    if (received > 0) {
+                        this.bandwidthEstimator.recordSegmentDownload(received, elapsedMs);
+                    }
+                    console.log("ABORTED");
+                    this.qualityDecider.aborted = true;
+                    this.network.abort(controller, "abandoned");
+                };
+
+                try {
+                    cancelTimer = setInterval(checkForSlowDownload, 500);
+                    if (response.body && typeof response.body.getReader === "function") {
+                        const reader = response.body.getReader();
+                        const chunks = [];
+
+                        while (true) {
+                            const { done, value } = await reader.read();
+                            if (done) break;
+                            chunks.push(value);
+                            received += value.length;
+                            checkForSlowDownload();
+                            if (abandoned) break;
+                        }
+
+                        if (!abandoned) {
+                            bytes = new Uint8Array(received);
+                            let offset = 0;
+                            for (const chunk of chunks) {
+                                bytes.set(chunk, offset);
+                                offset += chunk.length;
+                            }
+                        }
+                    } else {
+                        bytes = new Uint8Array(await response.arrayBuffer());
+                    }
+                } finally {
+                    clearInterval(cancelTimer);
+                }
+
+                if (abandoned) {
+                    if (this.destroyed || this.currentSegment !== requestedSegment) return false;
+                    attempt--;
+                    continue;
+                }
+
+                durationMs = performance.now() - startTime;
 
                 if (this.bandwidthEstimator) {
                     this.bandwidthEstimator.recordSegmentDownload(bytes.byteLength, durationMs);
@@ -170,6 +258,7 @@ async loadNext() {
                     quality: this.quality,
                     bytes: bytes.byteLength
                 });
+                if (this.destroyed || this.currentSegment !== requestedSegment) return false;
                 await this.mediaEngine.append(bytes);
                 console.info("[SFPlayer][MSE] segment append completed", {
                     segmentIndex: index,
@@ -180,6 +269,11 @@ async loadNext() {
 
                 return true;
             } catch (err) {
+               if (abandoned) {
+                    if (this.destroyed || this.currentSegment !== requestedSegment) return false;
+                    attempt--;
+                    continue;
+                }
                 console.warn("[SFPlayer][SegmentLoader] segment attempt failed", {
                     attempt,
                     segmentIndex: this.currentSegment,
@@ -187,21 +281,23 @@ async loadNext() {
                     name: err?.name,
                     message: err?.message
                 });
-                lastError = err;
-                if (attempt === this.MAX_RETRIES) {
-                    throw err;
-                }
+                await this.#sleep(attempt);
+                if (this.destroyed || this.currentSegment !== requestedSegment) return false;
             }
         }
     } finally {
         this.loading = false;
     }
-
-    throw lastError;
 }
 
     seekTo(index) {
+        if (this.qualityDecider) this.qualityDecider.aborted = false;
         this.currentSegment = Math.max(0, Math.min(index, this.segmentCount - 1));
+    }
+
+    destroy() {
+        this.destroyed = true;
+        this.network.abortAll("SegmentLoader destroyed");
     }
 
     getLastLoadedSegment() {
