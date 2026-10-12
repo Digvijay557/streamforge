@@ -6,7 +6,7 @@ export default class Network {
          this.REQUEST_TIMEOUT = 5000;
     }
 
-    async request(path, timeoutMs) {
+    async request(path, timeoutMs, onControllerCreated) {
         if (!path) {
             throw new Error("No path provided to request.");
         }
@@ -31,6 +31,7 @@ export default class Network {
             
              controller = new AbortController();
             this.activeRequests.add(controller);
+            onControllerCreated?.(controller);
             
              timeoutId = setTimeout(() => {
                 //console.trace("TIMEOUT");

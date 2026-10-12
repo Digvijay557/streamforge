@@ -22,7 +22,14 @@ export class SegmentLoader {
         this.currentSegment = 0;
         this.loading = false;
         this.destroyed = false;
+        this.activeSegmentController = null;
+        this.manualQualityRevision = 0;
+        this.manualSwitchPending = false;
+        this.loadCompletionPromise = Promise.resolve();
+        this.resolveLoadCompletion = null;
+        this.segmentQualityIndices = new Map();
         this.quality = quality;
+        this.appendedInitQuality = quality;
         this.avgdownloadtime = 0;
         
         this.video = video;
@@ -73,6 +80,22 @@ export class SegmentLoader {
             ? 0
             : Math.max(0, Math.min(target, this.segmentCount - 1));
     }
+
+    setManualQuality(index) {
+        if (!this.qualityDecider?.setManualQuality(index)) return false;
+
+        this.manualQualityRevision++;
+        if (this.loading) {
+            this.manualSwitchPending = true;
+            this.network.abort(this.activeSegmentController, "Manual quality changed");
+        }
+        return true;
+    }
+
+    async waitForLoad() {
+        await this.loadCompletionPromise;
+    }
+
     #sleep = (retry) => new Promise(resolve => setTimeout(resolve, Math.min(1000 * 2 ** (retry - 1), 10000)));
 
 async loadNext() {
@@ -81,6 +104,9 @@ if (this.destroyed) return false;
 if (this.currentSegment >= this.segmentCount) return false;
 
 this.loading = true;
+this.loadCompletionPromise = new Promise(resolve => {
+    this.resolveLoadCompletion = resolve;
+});
 const requestedSegment = this.currentSegment;
 const skipNextQualityDecision = this.skipNextQualityDecision;
     this.skipNextQualityDecision = false;
@@ -119,20 +145,29 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
         "buffer ahead:", bufferAheadSeconds,
         "reason:", decision.quality
     );
-                    if (decision.quality !== this.quality) {
+                    if (decision.quality !== this.appendedInitQuality) {
                         // Quality tier changed — each tier has its own init
                         // segment (different codec params/SPS-PPS), so we
                         // must fetch + append the new one before appending
                         // any segment from the new tier, or decode breaks.
                         const initUrl = `/streamforge/stream/${this.playlist.video.name}/${decision.quality}/init.mp4`;
-                        const { response: initResponse } = await this.network.request(initUrl);
+                        const { response: initResponse } = await this.network.request(
+                            initUrl,
+                            undefined,
+                            controller => {
+                                this.activeSegmentController = controller;
+                            }
+                        );
                         const initBytes = await initResponse.arrayBuffer();
+                        this.activeSegmentController = null;
                         console.info("[SFPlayer][MSE] init append started", {
-                            fromQuality: this.quality,
+                            fromQuality: this.appendedInitQuality,
                             toQuality: decision.quality,
                             bytes: initBytes.byteLength
                         });
                         await this.mediaEngine.append(initBytes);
+                        this.appendedInitQuality = decision.quality;
+                        if (this.manualSwitchPending) return false;
                         console.info("[SFPlayer][MSE] init append completed", {
                             quality: decision.quality
                         });
@@ -143,13 +178,27 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
                 // ──────────────────────────────────────────────────────────
 
                 if (this.destroyed || this.currentSegment !== requestedSegment) return false;
+                if (this.manualSwitchPending) return false;
 
                 const url = this.getSegmentURL(index);
+                const requestQualityRevision = this.manualQualityRevision;
+                const appendedQuality = this.quality;
 
                 this.onSegmentRequest?.(index);
 
                 const startTime = performance.now();
-                const { controller, response } = await this.network.request(url);
+                const { response } = await this.network.request(
+                    url,
+                    undefined,
+                    controller => {
+                        this.activeSegmentController = controller;
+                    }
+                );
+                const controller = this.activeSegmentController;
+                if (requestQualityRevision !== this.manualQualityRevision || this.manualSwitchPending) {
+                    this.network.abort(controller, "Manual quality changed");
+                    return false;
+                }
                 if (!response) {
 
 
@@ -192,6 +241,7 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
                     if (timeLeft <= bufferNow - 5) return;
 
                     abandoned = true;
+                    this.qualityDecider.abortBandwidthEstimate = speedBps;
                     if (received > 0) {
                         this.bandwidthEstimator.recordSegmentDownload(received, elapsedMs);
                     }
@@ -230,6 +280,11 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
                     clearInterval(cancelTimer);
                 }
 
+                this.activeSegmentController = null;
+                if (requestQualityRevision !== this.manualQualityRevision || this.manualSwitchPending) {
+                    return false;
+                }
+
                 if (abandoned) {
                     if (this.destroyed || this.currentSegment !== requestedSegment) return false;
                     attempt--;
@@ -263,15 +318,23 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
                 });
                 if (this.destroyed || this.currentSegment !== requestedSegment) return false;
                 await this.mediaEngine.append(bytes);
+                this.qualityDecider?.recordSuccessfulDownload();
                 console.info("[SFPlayer][MSE] segment append completed", {
                     segmentIndex: index,
-                    quality: this.quality
+                    quality: appendedQuality
                 });
 
+                const appendedQualityIndex = this.qualityDecider?.qualityArray.findIndex(
+                    tier => String(tier.quality) === String(appendedQuality)
+                );
+                if (appendedQualityIndex !== undefined && appendedQualityIndex >= 0) {
+                    this.segmentQualityIndices.set(index, appendedQualityIndex);
+                }
                 this.currentSegment++;
 
                 return true;
             } catch (err) {
+               if (this.manualSwitchPending) return false;
                if (abandoned) {
                     if (this.destroyed || this.currentSegment !== requestedSegment) return false;
                     attempt--;
@@ -289,7 +352,11 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
             }
         }
     } finally {
+        this.activeSegmentController = null;
         this.loading = false;
+        this.manualSwitchPending = false;
+        this.resolveLoadCompletion?.();
+        this.resolveLoadCompletion = null;
     }
 }
 

@@ -7,6 +7,8 @@ export default class QualityDecider {
         this.qualityArray = qualityLadder;
         this.Auto = true;
         this.aborted = false;
+        this.abortBandwidthEstimate = null;
+        this.successfulDownloadsSinceSwitch = 0;
     }
 
    decideNextQuality(video, bandwidthEstimate, segmentDurationSeconds) {
@@ -19,11 +21,11 @@ export default class QualityDecider {
 
     if (this.aborted) {
         this.aborted = false;
-        this.currentQualityIndex = Math.max(
-            0,
-            Math.min(sustainableIndex, this.currentQualityIndex - 1)
-        );
+        const abortBandwidthEstimate = this.abortBandwidthEstimate;
+        this.abortBandwidthEstimate = null;
+        this.currentQualityIndex = this.#findTierForBandwidth(abortBandwidthEstimate);
         this.lastSwitchTime = performance.now();
+        this.successfulDownloadsSinceSwitch = 0;
         return this.result();
     }
 
@@ -32,6 +34,7 @@ export default class QualityDecider {
         if (sustainableIndex < this.currentQualityIndex) {
             this.currentQualityIndex = sustainableIndex;
             this.lastSwitchTime = performance.now();
+            this.successfulDownloadsSinceSwitch = 0;
         }
         return this.result();
     }
@@ -42,8 +45,10 @@ export default class QualityDecider {
 
     // Zone 2: upgrade — buffer healthy, bandwidth supports jumping up
     if (bufferAhead > 20 && sustainableIndex > this.currentQualityIndex) {
-        this.currentQualityIndex = sustainableIndex;
+        if (this.successfulDownloadsSinceSwitch < 3) return this.result();
+        this.currentQualityIndex = Math.min(this.currentQualityIndex + 1, sustainableIndex);
         this.lastSwitchTime = performance.now();
+        this.successfulDownloadsSinceSwitch = 0;
         return this.result();
     }
 
@@ -51,9 +56,14 @@ export default class QualityDecider {
     if (sustainableIndex < this.currentQualityIndex) {
         this.currentQualityIndex = sustainableIndex;
         this.lastSwitchTime = performance.now();
+        this.successfulDownloadsSinceSwitch = 0;
     }
 
     return this.result();
+}
+
+recordSuccessfulDownload() {
+    this.successfulDownloadsSinceSwitch++;
 }
 
 #findSustainableTier(bandwidthEstimate, segmentDurationSeconds, bufferAhead) {
@@ -72,6 +82,18 @@ export default class QualityDecider {
     return 0;
 }
 
+#findTierForBandwidth(bandwidthEstimate) {
+    if (!Number.isFinite(bandwidthEstimate) || bandwidthEstimate <= 0) return 0;
+
+    for (let i = this.qualityArray.length - 1; i >= 0; i--) {
+        if (bandwidthEstimate >= this.qualityArray[i].bitrate * 1.3) {
+            return i;
+        }
+    }
+
+    return 0;
+}
+
 result() {
     return {
         index: this.currentQualityIndex,
@@ -85,12 +107,16 @@ result() {
         }
         this.Auto = false;
         this.aborted = false;
+        this.abortBandwidthEstimate = null;
+        this.successfulDownloadsSinceSwitch = 0;
         this.currentQualityIndex = index;
         this.lastSwitchTime = performance.now();
         return true;
     }
     setAutoMode() {
     this.Auto = true;
+    this.abortBandwidthEstimate = null;
+    this.successfulDownloadsSinceSwitch = 0;
     
     this.lastSwitchTime = performance.now(); // avoid an instant switch right after re-enabling
 }

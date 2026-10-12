@@ -46,7 +46,6 @@ export class SFPlayerErrorHandler {
             "INIT_SEGMENT_FAILURE",
             "PARSE_FAILURE",
             "SEGMENT_LOADER_INIT_FAILURE",
-            "NETWORK_FAILURE",
         ]);
 
         if (!this.nativeFallbackAttempted && FALLBACK_CODES.has(sfError.code)) {

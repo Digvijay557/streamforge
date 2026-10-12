@@ -46,6 +46,9 @@ class SFPlayer extends HTMLElement {
         if (this._onKeydown) {
             document.removeEventListener("keydown", this._onKeydown);
         }
+        if (this._onOnline) {
+            window.removeEventListener("online", this._onOnline);
+        }
         clearTimeout(this.controlsTimeout);
 
         if (this.video && this._onTimeUpdate) {
@@ -78,7 +81,7 @@ setQuality(quality) {
         const deciderIndex = decider.qualityArray.findIndex(
             tier => String(tier.quality) === String(quality)
         );
-        if (deciderIndex < 0 || !decider.setManualQuality(deciderIndex)) return false;
+        if (deciderIndex < 0 || !this.segmentLoader.setManualQuality(deciderIndex)) return false;
         return true;
     }
 
@@ -144,6 +147,26 @@ getAvailableQualities(){
                     previousBufferEnd,
                     bufferEnd,
                     segmentIndex: this.segmentLoader.currentSegment,
+                });
+
+                const v = this.video;
+                const ranges = [...Array(v.buffered.length)].map((_, i) => [v.buffered.start(i), v.buffered.end(i)]);
+                const segmentIndex = this.segmentLoader.currentSegment;
+                let segmentStartTime = 0;
+                for (let i = 0; i < segmentIndex; i++) {
+                    segmentStartTime += this.currentTimeline[i]?.duration ?? 0;
+                }
+                const segmentDuration = this.currentTimeline[segmentIndex]?.duration;
+                console.log("BUFFER DEBUG", {
+                    ranges,
+                    currentTime: v.currentTime,
+                    segmentCount: this.currentTimeline.length,
+                    lastLoadedSegmentIndex: segmentIndex - 1,
+                    nextSegmentIndex: segmentIndex,
+                    nextSegmentStartTime: segmentStartTime,
+                    nextSegmentEndTime: Number.isFinite(segmentDuration)
+                        ? segmentStartTime + segmentDuration
+                        : null
                 });
                 return;
             }

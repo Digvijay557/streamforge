@@ -79,6 +79,8 @@ async function generateHLSforQuality(videoPath, quality, outputDir, onProgress) 
         "-c:v", "libx264",
         "-preset", "veryfast",
         "-crf", "23",
+        "-sc_threshold", "0",
+        "-force_key_frames", "expr:gte(t,n_forced*6)",
         "-c:a", "aac",
 
         "-hls_time", "6",
