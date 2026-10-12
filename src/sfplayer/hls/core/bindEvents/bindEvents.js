@@ -16,6 +16,7 @@ import {
     toggleMute
 } from '../controlFunctions/controlFunctions.js';
 import playStreamer from "../playbackEngine/playStreamer.js";
+import renderData from "../HTML/renderData.js";
 
 // ==========================================================
 // NOTE ON CALLING CONVENTION
@@ -31,30 +32,61 @@ import playStreamer from "../playbackEngine/playStreamer.js";
 // their own `this` — silently passed `player` as `undefined`
 // and threw on the first property access).
 export default function bindEvents(errorHandler) {
+    const startPlayback = async (refreshMetadata = false) => {
+        if (this.loaded || this._startupInProgress) {
+            if (refreshMetadata && this._startupInProgress) {
+                this._retryStartupWhenReady = true;
+            }
+            return;
+        }
+
+        this._startupInProgress = true;
+        this._startupRequested = true;
+        this.playBtn.disabled = true;
+        errorHandler.clearError();
+
+        try {
+            if (refreshMetadata || this.metadataLoadError) {
+                this.segmentLoader?.destroy();
+                this.segmentLoader = null;
+                this.media = null;
+                this.network.abortAll("Retrying startup");
+                this.metadataLoadError = null;
+                this.metadataPromise = renderData(this).catch(error => {
+                    this.metadataLoadError = error;
+                });
+            }
+
+            await playStreamer(this);
+            this.loaded = true;
+        } catch (error) {
+            if (!(error instanceof SFPlayerError)) {
+                errorHandler.handleFatalError(error);
+            }
+        } finally {
+            this._startupInProgress = false;
+            this.playBtn.disabled = false;
+
+            if (this._retryStartupWhenReady && !this.loaded) {
+                this._retryStartupWhenReady = false;
+                void startPlayback(true);
+            }
+        }
+    };
+
+    this._onOnline = () => {
+        if (this._startupRequested && !this.loaded) {
+            void startPlayback(true);
+        }
+    };
+    window.addEventListener("online", this._onOnline);
+
     // -------------------------------------------------------------
     // Play/Pause Control
     // -------------------------------------------------------------
     this.playBtn?.addEventListener("click", async () => {
         if (!this.loaded) {
-            this.playBtn.disabled = true;
-            errorHandler.clearError();
-
-            try {
-                await playStreamer(this);
-                this.loaded = true;
-            } catch (error) {
-                // load() already reports fatal errors via errorHandler
-                // before throwing — only report here if this is something
-                // that never went through that path.
-                if (!(error instanceof SFPlayerError)) {
-                    errorHandler.handleFatalError(error);
-                }
-                return;
-            } finally {
-                this.playBtn.disabled = false;
-            }
-
-            // load() handles starting playback via #safePlay().
+            await startPlayback();
             return;
         }
 

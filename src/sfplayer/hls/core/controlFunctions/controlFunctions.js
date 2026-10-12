@@ -382,33 +382,41 @@ export function insertQualities(player) {
                 );
                 if (deciderIndex < 0) return;
 
-                if (decider.currentQualityIndex === deciderIndex) return;
-                const nextBufferedSegment = BufferMonitor.getNextBufferedSegment(
-                    player.video,
-                    player.currentTimeline
-                );
-                if (!nextBufferedSegment) {
-                    console.warn("[SFPlayer] Cannot switch quality because no buffered segment follows the playing segment.");
-                    return;
-                }
-
-                if (player.segmentLoader.loading) {
-                    console.warn("[SFPlayer] Cannot switch quality while a segment is loading.");
-                    return;
-                }
-
+                if (decider.currentQualityIndex === deciderIndex && !decider.Auto) return;
+                player.isSwitchingQuality = true;
                 try {
-                    await player.media.remove(nextBufferedSegment.start, Infinity);
+                    if (!player.segmentLoader.setManualQuality(deciderIndex)) return;
+                    await player.segmentLoader.waitForLoad();
+
+                    const bufferedSegments = BufferMonitor.getBufferedSegmentsAhead(
+                        player.video,
+                        player.currentTimeline
+                    );
+                    const firstFutureSegment = bufferedSegments[0];
+
+                    if (firstFutureSegment) {
+                        await player.media.remove(firstFutureSegment.start, Infinity);
+                        for (const index of player.segmentLoader.segmentQualityIndices.keys()) {
+                            if (index >= firstFutureSegment.index) {
+                                player.segmentLoader.segmentQualityIndices.delete(index);
+                            }
+                        }
+                        player.segmentLoader.seekToSegment(firstFutureSegment.index);
+                    }
                 } catch (err) {
                     player.errorHandler?.handleFatalError(err);
                     return;
+                } finally {
+                    player.isSwitchingQuality = false;
                 }
 
-                player.segmentLoader.seekToSegment(nextBufferedSegment.index);
-                if (!decider.setManualQuality(deciderIndex)) return;
                 autoButton?.classList.remove("active");
+                player.qualitiescont.querySelectorAll("[data-index]").forEach(item => {
+                    item.classList.remove("active");
+                });
                 q.classList.add("active");
                 player.currentQualityIndex = menuIndex;
+                player._onTimeUpdate?.();
                 return;
             }
 

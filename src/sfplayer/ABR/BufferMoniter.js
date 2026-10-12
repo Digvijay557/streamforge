@@ -49,4 +49,51 @@ export default class BufferMonitor {
 
         return null;
     }
+
+    static getBufferedSegmentsAhead(video, timeline) {
+        const currentTime = video.currentTime;
+        if (!Number.isFinite(currentTime) || !Array.isArray(timeline) || timeline.length === 0) {
+            return [];
+        }
+
+        const segmentStarts = [];
+        let segmentStart = 0;
+        for (const segment of timeline) {
+            const duration = Number(segment?.duration);
+            if (!Number.isFinite(duration) || duration <= 0) return [];
+
+            segmentStarts.push(segmentStart);
+            segmentStart += duration;
+        }
+
+        const playingIndex = segmentStarts.findIndex((start, index) =>
+            currentTime < start + Number(timeline[index].duration)
+        );
+        const firstFutureIndex = playingIndex < 0 ? timeline.length : playingIndex + 1;
+        const bufferedSegments = [];
+
+        for (let index = firstFutureIndex; index < timeline.length; index++) {
+            segmentStart = segmentStarts[index];
+            const duration = Number(timeline[index]?.duration);
+            const segmentEnd = segmentStart + duration;
+            let isBuffered = false;
+
+            for (let rangeIndex = 0; rangeIndex < video.buffered.length; rangeIndex++) {
+                if (
+                    segmentStart < video.buffered.end(rangeIndex) &&
+                    segmentEnd > video.buffered.start(rangeIndex)
+                ) {
+                    isBuffered = true;
+                    break;
+                }
+            }
+
+            if (isBuffered) {
+                bufferedSegments.push({ index, start: segmentStart, end: segmentEnd });
+            }
+            segmentStart = segmentEnd;
+        }
+
+        return bufferedSegments;
+    }
 }
