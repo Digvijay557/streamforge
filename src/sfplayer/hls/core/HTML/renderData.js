@@ -9,7 +9,8 @@ export default async function renderData(player){
     const metadataResponse = await request(
         player,
         `/streamforge/metadata/${encodeURIComponent(video)}`,
-        "Video metadata"
+        "Video metadata",
+        player.METADATA_TIMEOUT
     );
     const metaData = await metadataResponse.json();
 

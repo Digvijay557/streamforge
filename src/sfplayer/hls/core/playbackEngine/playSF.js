@@ -27,27 +27,6 @@ export default async function playSF(player ,manifest, quality, isLoaded) {
         );
 
         // ==========================================================
-        // ③ Initialize Media Engine
-        // ==========================================================
-        if (!player.media) {
-            try {
-                if (!isLoaded) player.media = new MediaEngine(player.video);
-                await player.media.ready();
-            } catch (err) {
-                player.media = null;
-                throw player.errorHandler.handleFatalError( new SFPlayerError(
-                    `Failed to initialize media engine: ${err.message}`,
-                    "MEDIA_INIT_FAILURE",
-                    err
-                ));
-            }
-        }
-        
-        if (typeof player.media.setDuration === "function") {
-            await player.media.setDuration(totalDuration);
-        }
-
-        // ==========================================================
         // ④ Request & append init segment — every quality has its
         //    own init segment, so player runs on quality switches too
         // ==========================================================
@@ -59,13 +38,19 @@ export default async function playSF(player ,manifest, quality, isLoaded) {
         let initBytes;
         try {
             initBytes = await initResponse.arrayBuffer();
-            await player.media.append(initBytes);
+            if (!player.media) player.media = new MediaEngine(player.video);
+            await player.media.appendInit(initBytes);
         } catch (err) {
+            if (!player.segmentLoader) player.media = null;
             throw player.errorHandler.handleFatalError( new SFPlayerError(
-                `Failed to append init segment: ${err.message}`,
+                `Failed to initialize or append the init segment: ${err.message}`,
                 "INIT_SEGMENT_FAILURE",
                 err
             ));
+        }
+
+        if (typeof player.media.setDuration === "function") {
+            await player.media.setDuration(totalDuration);
         }
 
         player.currentController = null;

@@ -25,6 +25,10 @@
   },
   "homepage": "https://github.com/Digvijay557/streamforge#readme",
   "dependencies": {
-    "express": "^5.2.1"
+    "@aws-sdk/client-s3": "^3.1156.0",
+    "@aws-sdk/s3-request-presigner": "^3.1156.0",
+    "chokidar": "^6.0.0",
+    "express": "^5.2.1",
+    "p-limit": "^7.3.3"
   }
 }

@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const { getVideoInfo } = require("../transcoder/ffprobe");
+const { getDefaultCacheRoot } = require("../utils/cache-path");
 
 const MIME_TYPES = {
     ".m3u8": "application/vnd.apple.mpegurl",
@@ -9,32 +9,44 @@ const MIME_TYPES = {
     ".sf": "application/vnd.streamforge.manifest+json"
 };
 
-async function cacheHandler(req, res, config = {}) {
-    const relativePath = req.url.replace("/stream/", "");
-
-    if (!relativePath) {
-        return false;
+async function cacheHandler(req, res, config = {}, storage) {
+    let relativePath;
+    try {
+        relativePath = decodeURIComponent(req.path.replace(/^\/stream\//, ""));
+    } catch {
+        return res.status(400).json({ error: "Invalid stream path." });
     }
 
-    const cacheFile = path.join(config.cache, relativePath);
-    console.log("usssssw", cacheFile);
-    
-    console.log(!fs.existsSync(cacheFile));
-    console.log(path.join(config.source,relativePath.split("\\")[0]));
-    
-    if (!fs.existsSync(cacheFile)) {
-        // if(relativePath.endsWith("meta.sf")){
-        //     getVideoInfo();
-        // }else{
-            return false;
-        // }
+    if (!relativePath || path.isAbsolute(relativePath) || relativePath.split(/[\\/]/).includes("..")) {
+        return res.status(400).json({ error: "Invalid stream path." });
     }
 
-    const ext = path.extname(cacheFile);
+    const cacheRoot = path.resolve(config.cache || getDefaultCacheRoot());
+    const cacheFile = path.resolve(cacheRoot, relativePath);
+    if (!cacheFile.startsWith(`${cacheRoot}${path.sep}`)) {
+        return res.status(400).json({ error: "Invalid stream path." });
+    }
+
+    const ext = path.extname(relativePath);
 
     res.type(MIME_TYPES[ext] || "application/octet-stream");
 
-    const stream = fs.createReadStream(cacheFile);
+    const localExists = fs.existsSync(cacheFile);
+    const key = `videos/${relativePath.replace(/\\/g, "/")}`;
+    const remoteObject = !localExists && typeof storage?.stream === "function"
+        ? await storage.stream(key)
+        : null;
+
+    if (!localExists && !remoteObject) {
+        return res.status(404).json({ error: "Stream object not found." });
+    }
+
+    const stream = localExists
+        ? fs.createReadStream(cacheFile)
+        : remoteObject.Body;
+    if (!localExists && remoteObject.ContentLength != null) {
+        res.setHeader("Content-Length", remoteObject.ContentLength);
+    }
 
     stream.on("error", (err) => {
         console.error("Cache stream error:", err);

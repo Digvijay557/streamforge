@@ -26,6 +26,7 @@ class SFPlayer extends HTMLElement {
         this.playbackSpeed = 1;
         this.isBuffering = false;
         this.MASTER_PLAYLIST_TIMEOUT = 5 * 60 * 1000;
+        this.METADATA_TIMEOUT = 5 * 60 * 1000;
         this.errorHandler = new SFPlayerErrorHandler(this);
         this.protocol = null;         
         this.manifest = null;        

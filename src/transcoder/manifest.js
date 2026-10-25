@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { getDefaultCacheRoot } = require("../utils/cache-path");
 
 
 function getSegmentDurations(m3u8FilePath) {
@@ -27,6 +28,12 @@ function getAverageBandwidth(segmentDirectory, duration) {
     }
 
     if (segmentCount === 0) {
+        // Completed segments may already have been uploaded to object storage
+        // and removed from the local work directory. Fall back to the ladder's
+        // configured bitrate when there are no local samples to measure.
+        const quality = Number(path.basename(segmentDirectory));
+        const fallback = QUALITY_INFO[quality]?.bandwidth;
+        if (Number.isFinite(fallback) && fallback > 0) return fallback;
         throw new Error(`No media segments found in ${segmentDirectory}`);
     }
 
@@ -43,11 +50,11 @@ function getAverageBandwidth(segmentDirectory, duration) {
 };
 
 
-function generateManifest(videoName,qualities,duration) {
+function generateManifest(videoName,qualities,duration,cacheRoot = getDefaultCacheRoot()) {
     if (!qualities.length) {
     throw new Error("No qualities provided.");
 }
-    const segmentDurations = getSegmentDurations(path.join(".streamforge", videoName, qualities[0].toString(), "index.m3u8"));
+    const segmentDurations = getSegmentDurations(path.join(cacheRoot, videoName, qualities[0].toString(), "index.m3u8"));
     const MAX_SEGMENTS = 2000;
 
 if (segmentDurations.length > MAX_SEGMENTS) {
@@ -73,7 +80,7 @@ if (segmentDurations.length > MAX_SEGMENTS) {
             throw new Error(`Unsupported quality: ${quality}`);
         }
         const qualitySegmentDirectory = path.join(
-            ".streamforge",
+            cacheRoot,
             videoName,
             quality.toString()
         );
@@ -85,7 +92,7 @@ if (segmentDurations.length > MAX_SEGMENTS) {
     }
 
         fs.writeFileSync(
-        path.join(".streamforge", videoName, "manifest.sf"),
+        path.join(cacheRoot, videoName, "manifest.sf"),
         JSON.stringify(manifest, null, 2)
         
     );

@@ -1,7 +1,6 @@
 import request from '../util/request.js'; 
 import parsePlaylistSafe from '../util/parser.js'
 import { insertQualities, updateGeneration } from '../controlFunctions/controlFunctions.js';
-import { Streamforge } from '../streamforge.js';
 import { checkBrowserSupport } from '../../network/checkBrowserSupport.js';
 import { SFPlayerError } from '../Errorhandling/SFPlayerError.js';
 
@@ -37,21 +36,15 @@ import { SFPlayerError } from '../Errorhandling/SFPlayerError.js';
     
 }
 
-const nativeHLS = checkBrowserSupport().playback.nativeHLS;
-let change;
+        const browserSupport = checkBrowserSupport();
+        if (!browserSupport.supported) {
+            throw player.errorHandler.handleFatalError(new SFPlayerError(
+                "This browser does not support the MediaSource codecs required by StreamForge.",
+                "UNSUPPORTED_BROWSER"
+            ));
+        }
 
-console.log("nativity: " + nativeHLS);
-
-
-    if(nativeHLS){
-        player.emit("backendchange", {backend: "Native"})
-        change = `${video.split(".")[0]}-native.mp4` 
-    }else{
-        change = video;
-        player.emit("backendchange", {backend: "Streamforge"})
-    }
-    console.log("change" + change);
-    
+        player.emit("backendchange", { backend: "Streamforge" });
 
 
     player.progressSource = player.network.progress(video, (progress) => {
@@ -59,10 +52,12 @@ console.log("nativity: " + nativeHLS);
             updateGeneration(player);
 });
     
-        const Responce = await request(player, change, "master playlist", player.MASTER_PLAYLIST_TIMEOUT);
-        const contentType = Responce.headers.get("Content-Type")
+        const Responce = await request(player, video, "master playlist", player.MASTER_PLAYLIST_TIMEOUT);
+        const contentType = Responce.headers.get("Content-Type");
+        console.log(contentType);
+        
         switch (contentType) {
-            case "application/vnd.streamforge.manifest+json": {
+            case "application/vnd.streamforge.manifest+json; charset=utf-8": {
                 console.log("SFFFFFF");
                 
                 player.protocol = "sf";

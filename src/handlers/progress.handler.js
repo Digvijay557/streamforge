@@ -15,12 +15,6 @@ function progressHandler(req, res) {
     // Send headers immediately
     res.flushHeaders();
 
-    // Optional: tell client connection is alive
-    res.write(`data: ${JSON.stringify({
-        stage: "Connected",
-        percent: 0
-    })}\n\n`);
-
     const listener = (progress) => {
         res.write(`data: ${JSON.stringify(progress)}\n\n`);
     };
@@ -28,9 +22,12 @@ function progressHandler(req, res) {
     
     onProgress(videoPath,listener);
 
-    req.on("close", () => {
+    // For a GET request, IncomingMessage "close" can fire as soon as the
+    // request has been fully read (which is immediately for SSE). Listen on
+    // the response instead so the progress subscription stays alive until
+    // the EventSource client actually disconnects.
+    res.on("close", () => {
         offProgress(videoPath,listener);
-        res.end();
     });
 }
 

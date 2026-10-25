@@ -165,7 +165,7 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
                             toQuality: decision.quality,
                             bytes: initBytes.byteLength
                         });
-                        await this.mediaEngine.append(initBytes);
+                        await this.mediaEngine.appendInit(initBytes);
                         this.appendedInitQuality = decision.quality;
                         if (this.manualSwitchPending) return false;
                         console.info("[SFPlayer][MSE] init append completed", {

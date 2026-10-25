@@ -19,12 +19,13 @@ let content;
 }
 
     const lines = content.split("\n");
+    const streamBase = `/streamforge/stream/${videoName}/`;
 
     const updated = lines.map(line => {
 
         // Master playlist
         if (line.endsWith(".m3u8")) {
-            return `/streamforge/stream/${videoName}/${line}`;
+            return line.startsWith(streamBase) ? line : `${streamBase}${line}`;
         }
 
         // Initialization segment
@@ -34,7 +35,8 @@ let content;
 
         // Media fragments
         if (line.endsWith(".m4s")) {
-            return `/streamforge/stream/${videoName}/${quality}/${line}`;
+            const qualityBase = `${streamBase}${quality}/`;
+            return line.startsWith(qualityBase) ? line : `${qualityBase}${line}`;
         }
 
         return line;

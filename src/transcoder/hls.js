@@ -1,15 +1,18 @@
 const fs = require("fs");
 const path = require("path");
+const { getDefaultCacheRoot } = require("../utils/cache-path");
 
-function createMasterPlaylist(videoName, qualities) {
+function createMasterPlaylist(videoName, quality, cacheRoot = getDefaultCacheRoot()) {
     if (!videoName) {
     throw new Error("No videoName provided.");
 }
 
-if (!Array.isArray(qualities) || qualities.length === 0) {
-    throw new Error("No qualities provided.");
-}
-    let content = "#EXTM3U\n\n";
+
+
+const masterPath = path.join(cacheRoot, videoName, "master.m3u8");
+let content = fs.existsSync(masterPath)
+    ? fs.readFileSync(masterPath, "utf8")
+    : "#EXTM3U\n\n";
 
     const bandwidthMap = {
         1080: 5000000,
@@ -29,29 +32,35 @@ if (!Array.isArray(qualities) || qualities.length === 0) {
         144: "256x144"
     };
 
-    for (const quality of qualities) {
-        if (!bandwidthMap[quality] || !resolutionMap[quality]) {
-                throw new Error(`Unsupported quality: ${quality}`);
-        }
+  if (!bandwidthMap[quality] || !resolutionMap[quality]) {
+      throw new Error(`Unsupported quality: ${quality}`);
+    }
 
-        content += `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidthMap[quality]},RESOLUTION=${resolutionMap[quality]}\n`;
-        content += `${quality}/index.m3u8\n\n`;
+    if (content.split(/\r?\n/).some((line) => {
+        const playlist = line.trim();
+        return playlist === `${quality}/index.m3u8` ||
+            playlist.endsWith(`/${quality}/index.m3u8`);
+    })) {
+        return;
+    }
+
+    if (!content.startsWith("#EXTM3U")) {
+        content = `#EXTM3U\n\n${content}`;
+    }
+
+    content += `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidthMap[quality]},RESOLUTION=${resolutionMap[quality]}\n`;
+    content += `${quality}/index.m3u8\n\n`;
+
+    try{
+        fs.writeFileSync(masterPath, content);
+    }catch (err) {
+        console.error("[StreamForge] Failed to write master playlist.");
+        console.error(err);
+
+        throw new Error("Failed to create master.m3u8.");
+    }
 
     }
-    try{
-
-        
-        fs.writeFileSync(
-            path.join(".streamforge", videoName, "master.m3u8"),
-            content
-        );
-    }catch (err) {
-    //console.error("[StreamForge] Failed to write master playlist.");
-    //console.error(err);
-
-    throw new Error("Failed to create master.m3u8.");
-}
-}
 
 module.exports = {
     createMasterPlaylist

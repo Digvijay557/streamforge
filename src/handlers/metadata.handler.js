@@ -1,79 +1,104 @@
 const fs = require("fs/promises");
 const path = require("path");
+const crypto = require("crypto");
 const { getVideoInfo } = require("../transcoder/ffprobe");
 const { QUALITY_INFO } = require("../transcoder/manifest");
+const { resolveSourceFile } = require("../storage/source");
+const { getDefaultCacheRoot } = require("../utils/cache-path");
 
-async function metadataHandler(req, res, config = {}) {
+function parseMetadata(value) {
+    if (!value) return null;
+    try {
+        const parsed = typeof value === "string" ? JSON.parse(value) : value;
+        return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+async function metadataHandler(req, res, config = {}, storage) {
     let videoFile;
     try {
         videoFile = decodeURIComponent(req.path.slice("/metadata/".length));
-    } catch (err) {
-        return res.status(400).json({ error: "Invalid video name." });
-    }
-    console.log(videoFile);
-    
-
-    if (
-        !videoFile ||
-        path.basename(videoFile) !== videoFile ||
-        videoFile === "." ||
-        videoFile === ".."
-    ) {
+    } catch {
         return res.status(400).json({ error: "Invalid video name." });
     }
 
-    if (!config.source) {
-        return res.status(500).json({ error: "Video source directory is not configured." });
-    }
-
-    const sourceDirectory = path.resolve(config.source);
-    const sourcePath = path.resolve(sourceDirectory, videoFile);
-    if (!sourcePath.startsWith(`${sourceDirectory}${path.sep}`)) {
+    if (!videoFile || path.basename(videoFile) !== videoFile || videoFile === "." || videoFile === "..") {
         return res.status(400).json({ error: "Invalid video name." });
     }
 
     const videoName = path.parse(videoFile).name;
-    const cacheDirectory = path.resolve(
-        config.cache || path.join(process.cwd(), ".streamforge")
-    );
+    const cacheDirectory = path.resolve(config.cache || getDefaultCacheRoot());
     const metadataPath = path.join(cacheDirectory, videoName, "meta.sf");
-
+    console.log(metadataPath);
+    console.log(videoFile);
+    
+    
     try {
-        let metadata;
-        try {
-            metadata = JSON.parse(await fs.readFile(metadataPath, "utf8"));
-        } catch (err) {
-            if (err.code !== "ENOENT") {
-                throw err;
-            }
+        const source = await resolveSourceFile(videoFile, config, storage);
+        console.log(source);
+        
+        if (!source) return res.status(404).json({ error: `Video not found: ${videoFile}` });
 
-            const sourceStats = await fs.stat(sourcePath).catch(sourceError => {
-                if (sourceError.code === "ENOENT") return null;
-                throw sourceError;
-            });
-            if (!sourceStats || !sourceStats.isFile()) {
-                return res.status(404).json({ error: `Video not found: ${videoFile}` });
-            }
+        const cloudMetadataKey = source.key
+            ? `${String(config.metadataPrefix || "metadata").replace(/^\/+|\/+$/g, "")}/${crypto.createHash("sha256").update(source.key).digest("hex")}.sf`
+            : null;
 
-            metadata = await getVideoInfo(sourcePath, cacheDirectory);
+        let metadata = null;
+        if (cloudMetadataKey && typeof storage?.read === "function") {
+            try {
+                metadata = parseMetadata(await storage.read(cloudMetadataKey));
+            } catch (err) {
+                // Cloud metadata is a cache. A missing GetObject permission or
+                // transient S3 failure must not prevent probing the source.
+                console.warn("[StreamForge] Cloud metadata cache read failed; falling back to local metadata/ffprobe", {
+                    key: cloudMetadataKey,
+                    error: err.message,
+                });
+            }
+        }
+        if (!metadata) metadata = parseMetadata(await fs.readFile(metadataPath, "utf8").catch(() => null));
+
+        const currentFingerprint = JSON.stringify(source.fingerprint);
+        if (!metadata || JSON.stringify(metadata.source) !== currentFingerprint) {
+            metadata = await getVideoInfo(source.path, cacheDirectory, videoName);
+            metadata.source = source.fingerprint;
+            await fs.mkdir(path.dirname(metadataPath), { recursive: true });
+            await fs.writeFile(metadataPath, JSON.stringify(metadata, null, 2), "utf8");
+            if (cloudMetadataKey && typeof storage?.upload === "function") {
+                try {
+                    await storage.upload(metadataPath, cloudMetadataKey);
+                } catch (err) {
+                    // The local cache is enough to serve this request. Cloud
+                    // cache write access is optional.
+                    console.warn("[StreamForge] Cloud metadata cache upload failed; continuing with local metadata", {
+                        key: cloudMetadataKey,
+                        error: err.message,
+                    });
+                }
+            }
         }
 
-        let generatedManifest = null;
-        try {
-            generatedManifest = JSON.parse(
-                await fs.readFile(path.join(cacheDirectory, videoName, "manifest.sf"), "utf8")
-            );
-        } catch (err) {
-            if (err.code !== "ENOENT") {
-                throw err;
+        let generatedManifest = parseMetadata(await fs.readFile(
+            path.join(cacheDirectory, videoName, "manifest.sf"), "utf8"
+        ).catch(() => null));
+        if (!generatedManifest && typeof storage?.read === "function") {
+            try {
+                generatedManifest = parseMetadata(await storage.read(`videos/${videoName}/manifest.sf`));
+            } catch (err) {
+                console.warn("[StreamForge] Generated manifest read failed; using configured bitrate fallback", {
+                    videoName,
+                    error: err.message,
+                });
             }
         }
 
         const qualityBitrates = Object.fromEntries(
             metadata.qualities
-                .map(quality => {
+                .map((quality) => {
                     const generatedQuality = generatedManifest?.qualities?.find(
-                        entry => String(entry.id) === String(quality)
+                        (entry) => String(entry.id) === String(quality)
                     );
                     const bitrate = generatedQuality?.bandwidth
                         ?? metadata.qualityBitrates?.[quality]
@@ -85,8 +110,18 @@ async function metadataHandler(req, res, config = {}) {
 
         return res.json({ ...metadata, qualityBitrates });
     } catch (err) {
-        console.error(`[StreamForge] Failed to read metadata for ${videoFile}:`, err);
-        return res.status(500).json({ error: "Failed to read video metadata." });
+        // Log the real exception (selected fields only: never the client config/credentials)
+        // and give the client an id it can quote to find this line.
+        const errorId = crypto.randomBytes(4).toString("hex");
+        console.error(`[StreamForge] Metadata handler failed (errorId=${errorId})`, {
+            videoFile,
+            name: err?.name,
+            code: err?.code,
+            httpStatus: err?.$metadata?.httpStatusCode,
+            message: err?.message,
+            stack: err?.stack,
+        });
+        return res.status(500).json({ error: "Failed to read video metadata.", errorId });
     }
 }
 

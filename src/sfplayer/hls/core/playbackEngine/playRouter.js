@@ -1,6 +1,5 @@
 import playSF from "./playSF.js";
 import playHLS from "./playHLS.js";
-import playNative from "./playNative.js";
 import { SFPlayerError } from "../Errorhandling/SFPlayerError.js";
 
 export default async function playRouter(env) {

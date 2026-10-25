@@ -1,106 +1,52 @@
 const path = require("path");
-const { exists } = require("../storage/local.storage");
 const { generateHLS } = require("../transcoder/ffmpeg");
-const fs = require("fs");
-const fsp = require("fs/promises");
-const { validate } = require("../utils/helpers");
+const { resolveSourceFile } = require("../storage/source");
+let nextVideoRequestId = 0;
 
-async function videoHandler(req, res, config = {}) {
+async function videoHandler(req, res, config = {}, storage) {
+    const requestId = ++nextVideoRequestId;
     try {
-        const result = await exists(req.url);
-        console.log("result.vidsrc: " + result.vidsrc);
-        console.log(result.vidsrc.split("-")[1]);
-        const isNative = (result.vidsrc.split("-")[1] == "native.mp4")?true:false;
-        let videoname;
-        if(isNative){
-            videoname = `${result.vidsrc.split("-")[0]}.mp4`
-        }else{
-            videoname = `${result.vidsrc.split("-")[0]}`
-        }
-        
-        
-        const sourcePath = path.join(config.source, videoname);
-
-        const videoName = path.parse(sourcePath).name; 
-        
-        const videoPath = `/${ videoname}`;
-        const cachePath = path.join(config.cache, videoName);
-        console.log(cachePath);
-        console.log(`status: ${result.status}`);
-        if (result.status) {
-            console.log(`existing files exist for ${videoName}, checking cache validity...`);
-    const check = await validate(path.join(config.cache, videoName));
-
-    if (!check) {
-        const cacheDirectory = path.join(config.cache, videoName);
-        const cachedEntries = await fsp.readdir(cacheDirectory, { withFileTypes: true })
-            .catch((err) => err.code === "ENOENT" ? [] : Promise.reject(err));
-        await Promise.all(cachedEntries
-            .filter((entry) => entry.name !== "meta.sf")
-            .map((entry) => fsp.rm(path.join(cacheDirectory, entry.name), {
-                recursive: true,
-                force: true
-            })));
-        console.log("deleting existing files");
-        
-
-        result.status = false;
-    }
-    console.log(result.status);
-    
-}
-        
-        if (!result.status) {
-
-            console.log("[StreamForge] Generating HLS:", sourcePath,videoPath);
-
-             await generateHLS(sourcePath, videoPath);
-
-            
-        }
-        let protocol;
-        
-            protocol = fs.existsSync(path.join(cachePath, "manifest.sf"))
-            ? "sf"
-            : "hls";
-       
-        
-        const requestedFile = path.join(
-        cachePath,
-        protocol === "sf"
-        ? "manifest.sf"
-        : "master.m3u8"
-);
-
-console.log("path " + path.resolve(requestedFile));
-
-const fileContent = await fsp.readFile(requestedFile)
-
-        if(protocol == "sf"){
-            res.setHeader(
-                "Content-Type",
-                "application/vnd.streamforge.manifest+json"
-            )
-        }else if (protocol == "hls"){
-            res.setHeader(
-                "Content-Type",
-                "application/vnd.apple.mpegurl"
-            )
+        let videoFile = decodeURIComponent(req.path.split("/").pop() || "");
+        if (!videoFile || path.basename(videoFile) !== videoFile || videoFile === "." || videoFile === "..") {
+            return res.status(400).json({ error: "Invalid video name." });
         }
 
+        const videoName = path.parse(videoFile).name;
+        console.info("[StreamForge] Video request received", { requestId, videoFile });
+        const source = await resolveSourceFile(videoFile, config, storage);
+        if (!source) return res.status(404).json({ error: `Video not found: ${videoFile}` });
 
-
-        return res.sendFile(path.resolve(requestedFile), {
-            dotfiles: "allow"
+        const videoPath = `/${videoFile}`;
+        const result = await generateHLS(source.path, videoPath, storage, 0, config.cache);
+        console.info("[StreamForge] Video request transcode resolved", {
+            requestId,
+            videoName,
+            skipped: Boolean(result.skipped),
+            protocol: result.protocol,
         });
+        
+        const protocol = result.protocol;
+        console.log("proto" + protocol);
+        const entryPoint = protocol === "sf" ? "manifest.sf" : "master.m3u8";
+        const key = `videos/${videoName}/${entryPoint}`;
+        const content = await storage.read(key);
+
+        if (content == null) {
+            throw new Error(`Generated entry point is missing from storage: ${key}`);
+        }
+
+        res.type(protocol === "sf"
+            ? "application/vnd.streamforge.manifest+json"
+            : "application/vnd.apple.mpegurl");
+        return res.send(content);
 
     } catch (err) {
-        //console.error("[StreamForge] Video Handler Error");
-        //console.error(err);
+        console.error(`[StreamForge] Video handler failed (requestId=${requestId}):`, err);
 
         if (!res.headersSent) {
             return res.status(500).json({
-                error: "Internal Server Error"
+                error: "Internal Server Error",
+                requestId
             });
         }
 

@@ -28,6 +28,23 @@ export function safePlay(player) {
 
     if (playPromise && typeof playPromise.catch === "function") {
         playPromise.catch(err => {
+            if (err.name === "NotAllowedError") {
+                // The initial click may have happened several minutes before
+                // transcoding and segment loading finished. Browsers expire
+                // that user activation, so autoplay is denied even though the
+                // video is ready. Keep the player usable and tell the viewer
+                // to click Play again instead of showing a fatal error.
+                player.playBtn.textContent = "▶";
+                clearTimeout(player.generationHideTimer);
+                player.generationHideTimer = null;
+                if (player.Gprogess) {
+                    player.Gprogess.textContent = "Ready — press Play to start";
+                    player.Gprogess.classList.remove("hidden");
+                }
+                player.emit("autoplayblocked", { reason: "user-gesture-required" });
+                return;
+            }
+
             if (err.name !== "AbortError") {
                 player.errorHandler.handleFatalError(
                     new SFPlayerError(`Playback failed: ${err.message}`, "PLAYBACK_FAILURE", err)
@@ -132,12 +149,15 @@ export function updateGeneration(player) {
     if (percent >= 100) {
 
         console.log("✅ Generation finished");
+        if (player.Gprogess) {
+            player.Gprogess.textContent = "Transcoding complete";
+        }
 
-        setTimeout(() => {
+        clearTimeout(player.generationHideTimer);
+        player.generationHideTimer = setTimeout(() => {
 
             if (player.progressGeneration) {
                 player.progressGeneration.classList.add("hidden");
-                player.progressGeneration.style.width = "0%";
             }
 
             if (player.Gprogess) {
@@ -148,7 +168,7 @@ export function updateGeneration(player) {
                 player.progressSource.close();
                 player.progressSource = null;
             }
-
+            player.generationHideTimer = null;
         }, 1000);
     }
 }

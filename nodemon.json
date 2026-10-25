@@ -1,0 +1,6 @@
+{
+  "ignore": [
+    ".streamforge/**",
+    "**/.streamforge/**"
+  ]
+}

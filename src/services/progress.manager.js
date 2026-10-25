@@ -1,6 +1,8 @@
 const listeners = new Map();
+const latestProgress = new Map();
 
 function emitProgress(videoPath, progress) {
+    latestProgress.set(videoPath, progress);
     const videoListeners = listeners.get(videoPath);
     console.log("emitprog"  + videoPath);
     
@@ -20,6 +22,8 @@ function onProgress(videoPath, listener) {
     }
 
     listeners.get(videoPath).add(listener);
+    const latest = latestProgress.get(videoPath);
+    if (latest) listener(latest);
 }
 
 function offProgress(videoPath, listener) {
@@ -37,5 +41,6 @@ function offProgress(videoPath, listener) {
 module.exports = {
     emitProgress,
     onProgress,
-    offProgress
+    offProgress,
+    clearProgress: (videoPath) => latestProgress.delete(videoPath),
 };

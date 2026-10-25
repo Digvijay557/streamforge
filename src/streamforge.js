@@ -1,10 +1,11 @@
 const requesthandler = require("./handlers/request.handler.js");
 const path = require("path");
 const { applyCors } = require("./middleware/cors.js");
+const { getDefaultCacheRoot } = require("./utils/cache-path.js");
 
 function streamforge(config = {}) {
     config = {
-        cache: path.join(process.cwd(), ".streamforge"),
+        cache: getDefaultCacheRoot(),
         origin: "*",
         ...config
     };

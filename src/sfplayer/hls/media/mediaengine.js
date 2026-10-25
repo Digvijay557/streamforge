@@ -1,9 +1,29 @@
+export function getCodecFromInitSegment(data) {
+    const bytes = new Uint8Array(data);
+    const marker = [0x61, 0x76, 0x63, 0x43]; // avcC
+    for (let i = 0; i <= bytes.length - 8; i++) {
+        if (marker.every((value, offset) => bytes[i + offset] === value)) {
+            const hex = (value) => value.toString(16).padStart(2, "0");
+            const avc = `avc1.${hex(bytes[i + 5])}${hex(bytes[i + 6])}${hex(bytes[i + 7])}`;
+            const hasAac = bytes.some((value, index) =>
+                value === 0x6d && bytes[index + 1] === 0x70 &&
+                bytes[index + 2] === 0x34 && bytes[index + 3] === 0x61
+            );
+            const codecs = hasAac ? `${avc},mp4a.40.2` : avc;
+            return `video/mp4; codecs="${codecs}"`;
+        }
+    }
+    throw new Error("The initialization segment has no AVC codec configuration (avcC).");
+}
+
 export class MediaEngine {
     constructor(video) {
         this.video = video;
 
         this.mediaSource = new MediaSource();
         this.video.src = URL.createObjectURL(this.mediaSource);
+        this.codec = null;
+        this.sourceBuffer = null;
         this.appendQueue = Promise.resolve();
         this.appendSequence = 0;
 
@@ -15,15 +35,6 @@ export class MediaEngine {
                 //        'video/mp4; codecs="avc1.4d401e,mp4a.40.2"'
                 //    )
                 //);
-
-                try {
-                    this.sourceBuffer = this.mediaSource.addSourceBuffer(
-                        'video/mp4; codecs="avc1.4d401e,mp4a.40.2"'
-                    );
-                } catch (err) {
-                    //console.error("[StreamForge] Failed to create SourceBuffer.");
-                    throw err;
-                }
 
                 resolve();
             });
@@ -84,8 +95,34 @@ export class MediaEngine {
         }
     }
 
-    ready() {
-        return this.readyPromise;
+    async ready(codec) {
+        await this.readyPromise;
+        const requestedCodec = codec || this.codec;
+        if (!this.sourceBuffer) {
+            if (!requestedCodec) throw new Error("A codec must be read from an initialization segment before playback.");
+            if (!MediaSource.isTypeSupported(requestedCodec)) {
+                throw new Error(`This browser does not support the stream codec: ${requestedCodec}`);
+            }
+            this.sourceBuffer = this.mediaSource.addSourceBuffer(requestedCodec);
+            this.codec = requestedCodec;
+        }
+        return this.sourceBuffer;
+    }
+
+    async appendInit(data) {
+        const codec = getCodecFromInitSegment(data);
+        await this.ready(codec);
+        if (codec !== this.codec) {
+            await this.appendQueue;
+            await this.#waitForUpdateEnd();
+            if (typeof this.sourceBuffer.changeType !== "function") {
+                throw new Error(`The browser cannot switch the SourceBuffer codec to ${codec}.`);
+            }
+            this.sourceBuffer.changeType(codec);
+            this.codec = codec;
+            console.info("[SFPlayer][MSE] SourceBuffer codec changed", { codec });
+        }
+        return this.append(data);
     }
 
     append(data) {
@@ -100,6 +137,7 @@ export class MediaEngine {
         // being appended. SourceBuffer rejects concurrent appendBuffer calls,
         // which previously made switching intermittently stop all buffering.
         const append = async () => {
+            await this.ready();
             await this.#waitForUpdateEnd();
             return new Promise((resolve, reject) => {
             const appendStartedAt = performance.now();

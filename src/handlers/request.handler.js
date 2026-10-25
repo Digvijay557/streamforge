@@ -5,8 +5,13 @@ const cacheHandler = require("./cache.handler");
 const progressHandler = require("./progress.handler");
 const testHandler = require("./test.handler")
 const metadataHandler = require("./metadata.handler");
+const Storage = require('../storage/StorageHandler');
 
 async function requesthandler(req, res, next, config = {}) {
+    let storage;
+    if(!storage){
+        storage = new Storage(config.storage.provider,config.storage.config); 
+    }
     console.log(req.path);
     
 
@@ -21,19 +26,19 @@ async function requesthandler(req, res, next, config = {}) {
     }
 
     if (isMetadataRequest(req)) {
-        return metadataHandler(req, res, config);
+        return metadataHandler(req, res, config, storage);
     }
 
     if (isCacheRequest(req)) {
         // console.log("is chache" + req.url);
         // console.log(req.url);
-        return cacheHandler(req, res, config);
+        return cacheHandler(req, res, config, storage);
     }
 
     
     
 
-    return videoHandler(req, res, config);
+    return videoHandler(req, res, config,storage);
 }
 function isCacheRequest(req) {
     return req.path.startsWith("/stream/");

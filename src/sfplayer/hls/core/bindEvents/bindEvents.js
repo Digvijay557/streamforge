@@ -17,6 +17,7 @@ import {
 } from '../controlFunctions/controlFunctions.js';
 import playStreamer from "../playbackEngine/playStreamer.js";
 import renderData from "../HTML/renderData.js";
+import { MediaEngine } from "../../media/mediaengine.js";
 
 // ==========================================================
 // NOTE ON CALLING CONVENTION
@@ -33,12 +34,7 @@ import renderData from "../HTML/renderData.js";
 // and threw on the first property access).
 export default function bindEvents(errorHandler) {
     const startPlayback = async (refreshMetadata = false) => {
-        if (this.loaded || this._startupInProgress) {
-            if (refreshMetadata && this._startupInProgress) {
-                this._retryStartupWhenReady = true;
-            }
-            return;
-        }
+        if (this.loaded || this._startupInProgress) return;
 
         this._startupInProgress = true;
         this._startupRequested = true;
@@ -67,15 +63,13 @@ export default function bindEvents(errorHandler) {
             this._startupInProgress = false;
             this.playBtn.disabled = false;
 
-            if (this._retryStartupWhenReady && !this.loaded) {
-                this._retryStartupWhenReady = false;
-                void startPlayback(true);
-            }
         }
     };
 
     this._onOnline = () => {
-        if (this._startupRequested && !this.loaded) {
+        // A network restoration should retry a failed startup, but must not
+        // queue a second startup while the current request is still running.
+        if (this._startupRequested && !this.loaded && !this._startupInProgress) {
             void startPlayback(true);
         }
     };
@@ -86,6 +80,21 @@ export default function bindEvents(errorHandler) {
     // -------------------------------------------------------------
     this.playBtn?.addEventListener("click", async () => {
         if (!this.loaded) {
+            // Preserve the click's browser user-activation for playback. The
+            // manifest request can wait minutes while the backend transcodes;
+            // calling play() only after that wait is rejected by autoplay
+            // policy. An empty MediaSource can wait for its first appended data.
+            if (!this.media && typeof MediaSource !== "undefined") {
+                this.media = new MediaEngine(this.video);
+            }
+            if (this.media) {
+                const playPromise = this.video.play();
+                playPromise?.catch((error) => {
+                    if (error?.name !== "NotAllowedError" && error?.name !== "AbortError") {
+                        console.warn("[SFPlayer] Early playback request is waiting for media data:", error);
+                    }
+                });
+            }
             await startPlayback();
             return;
         }

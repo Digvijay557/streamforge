@@ -43,35 +43,9 @@ import { SFPlayerError } from "../Errorhandling/SFPlayerError.js";
       
         
         
-        // ==========================================================
-        // Initialize Media Engine
-        // ==========================================================
-        
-        if (!player.media) {
-            try {
-                if(!loaded)player.media = new MediaEngine(player.video);
-                await player.media.ready();
-            } catch (err) {
-                player.media = null;
-                throw player.errorHandler.handleFatalError( new SFPlayerError(
-                    `Failed to initialize media engine: ${err.message}`,
-                    "MEDIA_INIT_FAILURE",
-                    err
-                ));
-            }
-        }
-
-        // ==========================================================
-        // Set Total Duration on MediaSource
-        // ==========================================================
-
          totalDuration = variantPlaylist.segments.reduce(
             (sum, seg) => sum + seg.duration, 0
         );
-        
-        if (typeof player.media.setDuration === "function") {
-            await player.media.setDuration(totalDuration);
-        } 
         
         // ==========================================================
         // Request & Append Init Segment
@@ -91,13 +65,19 @@ import { SFPlayerError } from "../Errorhandling/SFPlayerError.js";
         let initBytes;
         try {
             initBytes = await initResponse.arrayBuffer();
-            await player.media.append(initBytes);
+            if (!player.media) player.media = new MediaEngine(player.video);
+            await player.media.appendInit(initBytes);
         } catch (err) {
+            if (!player.segmentLoader) player.media = null;
             throw player.errorHandler.handleFatalError( new SFPlayerError(
-                `Failed to append init segment: ${err.message}`,
+                `Failed to initialize or append the init segment: ${err.message}`,
                 "INIT_SEGMENT_FAILURE",
                 err
             ));
+        }
+
+        if (typeof player.media.setDuration === "function") {
+            await player.media.setDuration(totalDuration);
         }
 
         // ==========================================================

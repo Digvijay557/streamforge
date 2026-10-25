@@ -1,7 +1,8 @@
-const { exec } = require("child_process");
+const { execFile } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { QUALITY_INFO } = require("./manifest");
+const { getDefaultCacheRoot } = require("../utils/cache-path");
 
 function planQualities(height) {
     if (!Number.isFinite(height) || height <= 0) {
@@ -21,14 +22,16 @@ function planQualities(height) {
     return qualities;
 }
 
-async function getVideoInfo(videoPath, cacheDirectory = ".streamforge") {
-
-    const command =
-        `ffprobe -v quiet -print_format json -show_format -show_streams "${videoPath}"`;
+async function getVideoInfo(videoPath, cacheDirectory = getDefaultCacheRoot(), sourceVideoName = path.parse(videoPath).name) {
 
     return new Promise((resolve, reject) => {
-
-        exec(command, (error, stdout, stderr) => {
+        execFile("ffprobe", [
+            "-v", "quiet",
+            "-print_format", "json",
+            "-show_format",
+            "-show_streams",
+            videoPath,
+        ], (error, stdout, stderr) => {
 
             if (error) {
                     console.error("[StreamForge] ffprobe failed:");
@@ -48,7 +51,7 @@ async function getVideoInfo(videoPath, cacheDirectory = ".streamforge") {
                     return reject(err);
                 }
 
-                const videoName = path.parse(videoPath).name;
+                const videoName = sourceVideoName;
                 const video = (info.streams || []).find(stream => stream.codec_type === 'video') || null;
                 const audio = (info.streams || []).find(stream => stream.codec_type === 'audio') || null;
                 if (!video && !audio) {
