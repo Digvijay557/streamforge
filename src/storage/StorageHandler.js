@@ -19,7 +19,7 @@ class Storage {
 
 Storage.providers = {
   s3: (cfg) => new S3Storage(cfg),
-  // r2: (cfg) => new R2Storage(cfg),   // later
+  r2: (cfg) => new S3Storage(cfg),
 };
 
 module.exports = Storage;

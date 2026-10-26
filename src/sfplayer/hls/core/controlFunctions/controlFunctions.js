@@ -4,6 +4,7 @@
 import BufferMonitor from "../../../ABR/BufferMoniter.js";
 import { SFPlayerError } from "../Errorhandling/SFPlayerError.js";
 import playRouter from "../playbackEngine/playRouter.js";
+import { normalizeVideoName } from "../util/normalizeVideoName.mjs";
 // import {Gprogess} from "../cacheElements/cacheElements.js"
 export function togglePlay(player) {
     if (player.video.paused) {
@@ -448,7 +449,7 @@ export function insertQualities(player) {
                     status: true,
                     protocol: player.protocol,
                     quality: selected.quality,
-                    video: player.getAttribute("video"),
+                    video: normalizeVideoName(player.getAttribute("video")),
                     manifest: player.manifest
                 });
             } catch (err) {

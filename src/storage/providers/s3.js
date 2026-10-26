@@ -11,10 +11,11 @@ const {
 } = require('@aws-sdk/client-s3');
 
 class S3Storage {
-  constructor({ region, bucket, credentials,}) {
+  constructor({ region, bucket, credentials,endpoint}) {
     this.bucket = bucket;
     this.s3 = new S3Client({
-      region,        
+      region,
+      ...(endpoint && {endpoint}),        
       ...(credentials && { credentials })
         }); 
     this.TYPES = {

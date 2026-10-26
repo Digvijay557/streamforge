@@ -3,6 +3,7 @@ import parsePlaylistSafe from '../util/parser.js'
 import { insertQualities, updateGeneration } from '../controlFunctions/controlFunctions.js';
 import { checkBrowserSupport } from '../../network/checkBrowserSupport.js';
 import { SFPlayerError } from '../Errorhandling/SFPlayerError.js';
+import { normalizeVideoName } from '../util/normalizeVideoName.mjs';
 
  export default async function getENV(player) {
         await player.metadataPromise;
@@ -13,7 +14,7 @@ import { SFPlayerError } from '../Errorhandling/SFPlayerError.js';
         player.network.abortAll()
 
         
-        const video = player.getAttribute("video");
+        const video = normalizeVideoName(player.getAttribute("video"));
         console.log("awdjajd" + video);
         
         

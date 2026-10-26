@@ -1,9 +1,10 @@
 import { insertQualities } from "../controlFunctions/controlFunctions.js";
 import detectinitialNetwork from "../util/detectinitialNetwork.js";
 import request from "../util/request.js";
+import { normalizeVideoName } from "../util/normalizeVideoName.mjs";
 
 export default async function renderData(player){
-    const video = player.getAttribute("video");
+    const video = normalizeVideoName(player.getAttribute("video"));
     if (!video) return;
 
     const metadataResponse = await request(

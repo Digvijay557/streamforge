@@ -12,6 +12,7 @@ import playRouter from "../playbackEngine/playRouter.js";
 import { insertQualities, safePlay,updateGeneration, updateBuffer, updateProgress,updateVolumeUI } from "../controlFunctions/controlFunctions.js";
 import { SFPlayerError, SFPlayerErrorHandler } from "../Errorhandling/SFPlayerError.js";
 import getDynamicBufferTarget from "../../../ABR/dynamicBuffer.js"
+import { normalizeVideoName } from "../util/normalizeVideoName.mjs";
 class SFPlayer extends HTMLElement {
 
     constructor() {
@@ -93,7 +94,7 @@ setQuality(quality) {
             status: true,
             protocol: this.protocol,
             quality,
-            video: this.getAttribute("video"),
+            video: normalizeVideoName(this.getAttribute("video")),
             manifest: this.manifest
         });
     }
