@@ -66,9 +66,11 @@ async function isQualityComplete(outputDir, present, expectedDuration) {
     return checks.every(Boolean);
 }
 
-async function getStartsegment(outputDir, present) {
+async function getStartsegment(outputDir, present, keepLocalFiles = false) {
     const reset = async () => {
-        await removeDirSafely(outputDir);
+        if (!keepLocalFiles) {
+            await removeDirSafely(outputDir);
+        }
         await ensureDir(outputDir);
         return { segment: 0, seconds: 0 };
     };
@@ -124,10 +126,12 @@ async function getStartsegment(outputDir, present) {
     await fsp.writeFile(path.join(outputDir, 'index.m3u8'), trimmedPlaylist, 'utf8');
 
     const startSegment = prefixCount;
-    for (const e of await fsp.readdir(outputDir, { withFileTypes: true })) {
-        const match = e.isFile() && e.name.match(/^segment_(\d+)\.m4s$/);
-        if (match && Number(match[1]) >= startSegment) {
-            await fsp.rm(path.join(outputDir, e.name), { force: true });
+    if (!keepLocalFiles) {
+        for (const e of await fsp.readdir(outputDir, { withFileTypes: true })) {
+            const match = e.isFile() && e.name.match(/^segment_(\d+)\.m4s$/);
+            if (match && Number(match[1]) >= startSegment) {
+                await fsp.rm(path.join(outputDir, e.name), { force: true });
+            }
         }
     }
 
@@ -194,12 +198,12 @@ async function removeDirSafely(dirPath) {
 // which makes the relative init.mp4 land in outputDir under either interpretation.
 const toFfmpegPath = (p) => path.resolve(p).split(path.sep).join('/');
 
-async function generateHLSforQuality(videoPath, quality, outputDir, onProgress, signal, present) {
+async function generateHLSforQuality(videoPath, quality, outputDir, onProgress, signal, present, keepLocalFiles = false) {
     const height = parseInt(quality, 10);
     if (!Number.isInteger(height) || height <= 0) throw new Error(`Invalid quality: ${quality}`);
 
     await ensureDir(outputDir);
-    const { segment: startSegment, seconds: startSeconds } = await getStartsegment(outputDir, present);
+    const { segment: startSegment, seconds: startSeconds } = await getStartsegment(outputDir, present, keepLocalFiles);
     const resuming = startSeconds > 0;
 
     const args = [
@@ -306,7 +310,7 @@ async function withRetry(fn, attempts = 3) {
 }
 
 
-async function createSegmentUploader({ root, storage, keyOf }) {
+async function createSegmentUploader({ root, storage, keyOf, keepLocalFiles = false }) {
     const limit = pLimit(5);
     const ac = new AbortController();
     const ledgerPath = path.join(root, 'uploaded.sf');
@@ -363,7 +367,7 @@ async function createSegmentUploader({ root, storage, keyOf }) {
         if (remove && path.extname(file).toLowerCase() === '.m4s') {
             await publishPlaylist(path.join(path.dirname(file), 'index.m3u8'));
         }
-        if (remove) await fsp.unlink(file);
+        if (!keepLocalFiles && remove) await fsp.unlink(file);
     };
 
     const enqueueSegment = (file) => {
@@ -488,7 +492,7 @@ async function loadVideoInfo(filepath, metaPath, cacheRoot) {
     return info;
 }
 
-async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot()) {
+async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false) {
     await assertReadableVideoFile(filepath);
 
     const videoName = path.parse(filepath).name;
@@ -589,7 +593,7 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
 
     const keyOf = (f) =>
         `videos/${videoName}/${path.relative(videoRoot, f).split(path.sep).join('/')}`;
-    const uploader = await createSegmentUploader({ root: videoRoot, storage, keyOf });
+    const uploader = await createSegmentUploader({ root: videoRoot, storage, keyOf, keepLocalFiles });
     for (const key of remoteState.keys) uploader.uploaded.add(key);
     const present = async (file) => uploader.uploaded.has(keyOf(file)) || (await exists(file));
     let protocol;
@@ -633,7 +637,8 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
                         }
                     },
                     uploader.signal,
-                    present
+                    present,
+                    keepLocalFiles
                 );
             }
 
@@ -665,8 +670,10 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
             nextAttempt: retry + 2,
             maxAttempts: 4,
         });
-        await fsp.rm(videoRoot, { recursive: true, force: true });
-        return generateHLSInternal(filepath, videoPath, storage, retry + 1, cacheRoot);
+        if (!keepLocalFiles) {
+            await fsp.rm(videoRoot, { recursive: true, force: true });
+        }
+        return generateHLSInternal(filepath, videoPath, storage, retry + 1, cacheRoot, keepLocalFiles);
     }
 
     const requiredKeys = [...uploader.uploaded]
@@ -687,7 +694,9 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
         });
     }
 
-    await fsp.rm(videoRoot, { recursive: true, force: true });
+    if (!keepLocalFiles) {
+        await fsp.rm(videoRoot, { recursive: true, force: true });
+    }
     emitProgress(videoPath, { stage: 'Finished', percent: 100 });
     return {
         videoName,
@@ -697,7 +706,7 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
     };
 }
 
-module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot()) {
+module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false) {
     const bucket = storage?.impl?.bucket || "local-storage";
     const activeKey = [bucket, path.resolve(filepath), videoPath].join("|");
     const existingJob = activeTranscodes.get(activeKey);
@@ -738,7 +747,7 @@ module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, 
         }
 
         console.info('[StreamForge] No reusable result; starting transcode job', { videoPath, bucket });
-        const result = await generateHLSInternal(filepath, videoPath, storage, retry, cacheRoot);
+        const result = await generateHLSInternal(filepath, videoPath, storage, retry, cacheRoot, keepLocalFiles);
         const { verifiedKeys = [], ...publicResult } = result;
         completedTranscodes.set(completedKey, { result: publicResult, verifiedKeys });
         return publicResult;

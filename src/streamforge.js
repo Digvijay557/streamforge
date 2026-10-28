@@ -4,8 +4,11 @@ const { applyCors } = require("./middleware/cors.js");
 const { getDefaultCacheRoot } = require("./utils/cache-path.js");
 
 function streamforge(config = {}) {
+    const defaultCache = config.storage?.provider === "local" && config.localStorage === true
+        ? (config.storage.config?.root || ".streamforge")
+        : getDefaultCacheRoot();
     config = {
-        cache: getDefaultCacheRoot(),
+        cache: defaultCache,
         origin: "*",
         ...config
     };

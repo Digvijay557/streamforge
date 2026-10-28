@@ -12,18 +12,12 @@ app.use(
     "/streamforge",
     streamforge({
         cache: getDefaultCacheRoot(),
-        source: "test-vid",
+        localStorage:true,
+        source: "videos",
         storage: {
-            provider: "r2",
+            provider: "local",
             config: {
-                region: "auto",
-                bucket: "diggu-pvt",
-                credentials: {
-                    accessKeyId: "f4a9768675c5ba2cf16116e09af2c0b7",
-                    secretAccessKey: "6a1c2aceab1eabeba155dc76a66f77327997a074e2332b1ddc149ccc5e0b6c60",
-                },
-                endpoint: "https://bffaecfd011cab0b55f97354e71d11af.r2.cloudflarestorage.com"
-            },
+            }
         }
     })
 );

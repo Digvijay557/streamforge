@@ -16,7 +16,7 @@ function sourceFingerprint(details) {
 
 async function resolveSourceFile(videoFile, config = {}, storage) {
     const cacheDirectory = path.resolve(config.sourceCache || path.join(os.tmpdir(), "streamforge-sources"));
-    const localSource = config.sourceType === "local" || !storage;
+    const localSource = config.sourceType === "local" || config.storage?.provider === "local" || !storage;
     console.log(cacheDirectory);
     
     if (localSource) {

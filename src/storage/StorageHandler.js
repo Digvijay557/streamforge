@@ -1,5 +1,5 @@
 const S3Storage = require('./providers/s3');
-
+const LocalStorage = require('./providers/local')
 class Storage {
   constructor(provider, config) {
     const make = Storage.providers[provider];
@@ -20,6 +20,7 @@ class Storage {
 Storage.providers = {
   s3: (cfg) => new S3Storage(cfg),
   r2: (cfg) => new S3Storage(cfg),
+  local: (cfg) => new LocalStorage(cfg),
 };
 
 module.exports = Storage;

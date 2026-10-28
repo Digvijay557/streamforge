@@ -31,7 +31,10 @@ async function cacheHandler(req, res, config = {}, storage) {
 
     res.type(MIME_TYPES[ext] || "application/octet-stream");
 
-    const localExists = fs.existsSync(cacheFile);
+    // Retained local transcode files are an opt-in cache. When localStorage is
+    // off, read from the configured storage provider even if a stale work file
+    // happens to remain in the cache directory.
+    const localExists = config.localStorage === true && fs.existsSync(cacheFile);
     const key = `videos/${relativePath.replace(/\\/g, "/")}`;
     const remoteObject = !localExists && typeof storage?.stream === "function"
         ? await storage.stream(key)
@@ -43,9 +46,10 @@ async function cacheHandler(req, res, config = {}, storage) {
 
     const stream = localExists
         ? fs.createReadStream(cacheFile)
-        : remoteObject.Body;
-    if (!localExists && remoteObject.ContentLength != null) {
-        res.setHeader("Content-Length", remoteObject.ContentLength);
+        : (remoteObject.Body || remoteObject);
+    const contentLength = remoteObject?.ContentLength ?? remoteObject?.contentLength;
+    if (!localExists && contentLength != null) {
+        res.setHeader("Content-Length", contentLength);
     }
 
     stream.on("error", (err) => {

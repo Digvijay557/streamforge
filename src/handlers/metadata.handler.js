@@ -29,6 +29,7 @@ async function metadataHandler(req, res, config = {}, storage) {
     }
 
     const videoName = path.parse(videoFile).name;
+    const useLocalStorage = config.localStorage === true;
     const cacheDirectory = path.resolve(config.cache || getDefaultCacheRoot());
     const metadataPath = path.join(cacheDirectory, videoName, "meta.sf");
     console.log(metadataPath);
@@ -58,7 +59,9 @@ async function metadataHandler(req, res, config = {}, storage) {
                 });
             }
         }
-        if (!metadata) metadata = parseMetadata(await fs.readFile(metadataPath, "utf8").catch(() => null));
+        if (!metadata && useLocalStorage) {
+            metadata = parseMetadata(await fs.readFile(metadataPath, "utf8").catch(() => null));
+        }
 
         const currentFingerprint = JSON.stringify(source.fingerprint);
         if (!metadata || JSON.stringify(metadata.source) !== currentFingerprint) {
@@ -80,9 +83,11 @@ async function metadataHandler(req, res, config = {}, storage) {
             }
         }
 
-        let generatedManifest = parseMetadata(await fs.readFile(
-            path.join(cacheDirectory, videoName, "manifest.sf"), "utf8"
-        ).catch(() => null));
+        let generatedManifest = useLocalStorage
+            ? parseMetadata(await fs.readFile(
+                path.join(cacheDirectory, videoName, "manifest.sf"), "utf8"
+            ).catch(() => null))
+            : null;
         if (!generatedManifest && typeof storage?.read === "function") {
             try {
                 generatedManifest = parseMetadata(await storage.read(`videos/${videoName}/manifest.sf`));

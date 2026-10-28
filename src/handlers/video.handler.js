@@ -17,7 +17,15 @@ async function videoHandler(req, res, config = {}, storage) {
         if (!source) return res.status(404).json({ error: `Video not found: ${videoFile}` });
 
         const videoPath = `/${videoFile}`;
-        const result = await generateHLS(source.path, videoPath, storage, 0, config.cache);
+        const keepLocalFiles = config?.localStorage === true;
+        const result = await generateHLS(
+            source.path,
+            videoPath,
+            storage,
+            0,
+            config.cache,
+            keepLocalFiles
+        );
         console.info("[StreamForge] Video request transcode resolved", {
             requestId,
             videoName,
