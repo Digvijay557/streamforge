@@ -11,6 +11,15 @@ export default class QualityDecider {
         this.successfulDownloadsSinceSwitch = 0;
     }
 
+    setQualityArray(qualityLadder) {
+        const currentQuality = this.qualityArray[this.currentQualityIndex]?.quality;
+        this.qualityArray = [...qualityLadder].sort((a, b) => a.bitrate - b.bitrate);
+        const retainedIndex = this.qualityArray.findIndex(
+            tier => String(tier.quality) === String(currentQuality)
+        );
+        this.currentQualityIndex = retainedIndex >= 0 ? retainedIndex : 0;
+    }
+
    decideNextQuality(video, bandwidthEstimate, segmentDurationSeconds) {
     if (this.Auto !== true) return this.result();
     console.log("buff:");

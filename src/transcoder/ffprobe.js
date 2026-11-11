@@ -22,7 +22,7 @@ function planQualities(height) {
     return qualities;
 }
 
-async function getVideoInfo(videoPath, cacheDirectory = getDefaultCacheRoot(), sourceVideoName = path.parse(videoPath).name) {
+async function getVideoInfo(videoPath, cacheDirectory = getDefaultCacheRoot(), sourceVideoName = path.parse(String(videoPath).split('?')[0]).name) {
 
     return new Promise((resolve, reject) => {
         execFile("ffprobe", [
@@ -33,11 +33,9 @@ async function getVideoInfo(videoPath, cacheDirectory = getDefaultCacheRoot(), s
             videoPath,
         ], (error, stdout, stderr) => {
 
-            if (error) {
-                    console.error("[StreamForge] ffprobe failed:");
-                    console.error(stderr);
-
-                    return reject(error);
+                if (error) {
+                    // Do not log stderr here: for remote inputs it can contain a signed URL.
+                    return reject(new Error(`ffprobe failed for ${sourceVideoName} (exit ${error.code ?? 'unknown'})`));
                 }
 
             try {

@@ -9,12 +9,14 @@ const { generateManifest } = require('./manifest');
 const { validateStorage } = require('./validator');
 const FFMPEG_TIMEOUT_MS = 30 * 60 * 1000;
 const HLS_SEGMENT_TARGET_SECONDS = 6;
+const OUTPUT_PIPELINE_VERSION = 3;
 const ALLOWED_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v']);
 const { spawn } = require("child_process");
 const { watch } = require('chokidar');
 const pLimit = require('p-limit').default;
 const { getDefaultCacheRoot } = require("../utils/cache-path");
 const activeTranscodes = new Map();
+const activeTranscodeReadiness = new Map();
 const completedTranscodes = new Map();
 
 async function ensureDir(dirPath) {
@@ -146,11 +148,14 @@ async function assertReadableVideoFile(filepath) {
         throw new Error('filepath must be a non-empty string');
     }
 
-    const ext = path.extname(filepath).toLowerCase();
+    const remoteUrl = /^https?:\/\//i.test(filepath);
+    const ext = path.extname(remoteUrl ? new URL(filepath).pathname : filepath).toLowerCase();
     // Let ffprobe/ffmpeg detect extensionless cloud objects from their content.
     if (ext && !ALLOWED_EXTENSIONS.has(ext)) {
         throw new Error(`Unsupported file extension: ${ext || '(none)'}`);
     }
+
+    if (remoteUrl) return;
 
     let stat;
     try {
@@ -185,6 +190,16 @@ async function removeDirSafely(dirPath) {
     }
 }
 
+function safeSourceLabel(value) {
+    if (!/^https?:\/\//i.test(String(value))) return value;
+    try { return new URL(value).pathname; }
+    catch { return '[remote source]'; }
+}
+
+function redactUrls(value) {
+    return String(value).replace(/https?:\/\/[^\s"'<>]+/gi, '[remote source URL]');
+}
+
 /**
  * Runs a single ffmpeg rendition using spawn (array args — no shell
  * involved, so filenames/paths can never be interpreted as shell syntax).
@@ -210,7 +225,7 @@ async function generateHLSforQuality(videoPath, quality, outputDir, onProgress, 
         '-y', '-nostdin',
         '-progress', 'pipe:1', '-nostats',
         ...(resuming ? ['-ss', String(startSeconds)] : []),
-        '-i', toFfmpegPath(videoPath),
+        '-i', /^https?:\/\//i.test(videoPath) ? videoPath : toFfmpegPath(videoPath),
         '-map', '0:v:0', '-map', '0:a:0?',
         '-vf', `scale=-2:${height}`,
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
@@ -276,13 +291,120 @@ async function generateHLSforQuality(videoPath, quality, outputDir, onProgress, 
                     `(check for a stray init.mp4 in ${process.cwd()})`
                 )));
             }
-            reject(new Error(`ffmpeg exited with code ${code} for ${quality}\n${stderr}`));
+            reject(new Error(`ffmpeg exited with code ${code} for ${quality}\n${redactUrls(stderr)}`));
         });
 
         child.on('error', (err) => {
             clearTimeout(timer);
             if (err.code === 'ENOENT') return reject(new Error('ffmpeg binary not found on PATH'));
             reject(err.name === 'AbortError' ? err : new Error(`Failed to spawn ffmpeg: ${err.message}`));
+        });
+    });
+}
+
+// Encode every rendition in one FFmpeg process. The shared decode, forced
+// keyframes, and single timeline are what make segment N safe to switch
+// between qualities inside one MediaSource buffer.
+async function generateSynchronizedHLS(videoPath, qualities, videoRoot, onProgress, signal) {
+    if (!Array.isArray(qualities) || qualities.length === 0) {
+        throw new Error('At least one rendition is required for synchronized HLS generation.');
+    }
+
+    for (const quality of qualities) {
+        await ensureDir(path.join(videoRoot, String(quality)));
+    }
+
+    const scales = qualities.map((quality) =>
+        `[v${quality}src]scale=-2:${quality}:flags=lanczos[v${quality}]`
+    );
+    const filter = qualities.length === 1
+        ? `[0:v:0]scale=-2:${qualities[0]}:flags=lanczos[v${qualities[0]}]`
+        : `[0:v:0]split=${qualities.length}${qualities.map((quality) => `[v${quality}src]`).join('')};${scales.join(';')}`;
+
+    const args = [
+        '-y', '-nostdin',
+        '-progress', 'pipe:1', '-nostats',
+        '-i', /^https?:\/\//i.test(videoPath) ? videoPath : toFfmpegPath(videoPath),
+        '-filter_complex', filter,
+    ];
+
+    for (const quality of qualities) {
+        const outputDir = path.join(videoRoot, String(quality));
+        args.push(
+            '-map', `[v${quality}]`, '-map', '0:a:0?',
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+            '-sc_threshold', '0', '-force_key_frames', 'expr:gte(t,n_forced*6)',
+            '-c:a', 'aac', '-b:a', '128k',
+            '-f', 'hls', '-hls_time', '6', '-hls_list_size', '0',
+            '-hls_playlist_type', 'vod', '-hls_flags', 'independent_segments',
+            '-hls_segment_type', 'fmp4',
+            // The HLS muxer resolves this relative to each playlist output.
+            // Do not pass an absolute Windows path: FFmpeg joins it again.
+            '-hls_fmp4_init_filename', `init_${quality}.mp4`,
+            '-hls_segment_filename', toFfmpegPath(path.join(outputDir, 'segment_%03d.m4s')),
+            toFfmpegPath(path.join(outputDir, 'index.m3u8'))
+        );
+    }
+
+    console.info('[StreamForge] Synchronized FFmpeg start', { qualities });
+    return new Promise((resolve, reject) => {
+        const child = spawn('ffmpeg', args, {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            cwd: videoRoot,
+            signal,
+            killSignal: 'SIGKILL',
+        });
+        let stderr = '';
+        let timedOut = false;
+        let timer;
+        const arm = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                timedOut = true;
+                child.kill('SIGKILL');
+            }, FFMPEG_TIMEOUT_MS);
+        };
+        arm();
+
+        let buffer = '';
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (chunk) => {
+            arm();
+            buffer += chunk;
+            let newline;
+            while ((newline = buffer.indexOf('\n')) !== -1) {
+                const line = buffer.slice(0, newline).trim();
+                buffer = buffer.slice(newline + 1);
+                if (line.startsWith('out_time_us=')) {
+                    const microseconds = Number(line.slice(12));
+                    if (Number.isFinite(microseconds) && microseconds >= 0) onProgress?.(microseconds / 1e6);
+                }
+            }
+        });
+        child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000); });
+        child.on('close', async (code) => {
+            clearTimeout(timer);
+            if (timedOut) return reject(new Error(`Synchronized FFmpeg stalled for ${FFMPEG_TIMEOUT_MS}ms`));
+            if (code !== 0) return reject(new Error(`Synchronized FFmpeg exited with code ${code}\n${redactUrls(stderr)}`));
+            try {
+                await Promise.all(qualities.map(async (quality) => {
+                    const outputDir = path.join(videoRoot, String(quality));
+                    const emittedInit = path.join(outputDir, `init_${quality}.mp4`);
+                    const normalizedInit = path.join(outputDir, 'init.mp4');
+                    await fsp.rm(normalizedInit, { force: true });
+                    await fsp.rename(emittedInit, normalizedInit);
+                }));
+                await Promise.all(qualities.map((quality) =>
+                    fsp.access(path.join(videoRoot, String(quality), 'init.mp4'))
+                ));
+                resolve();
+            } catch {
+                reject(new Error('Synchronized FFmpeg completed without an init.mp4 for every rendition.'));
+            }
+        });
+        child.on('error', (err) => {
+            clearTimeout(timer);
+            reject(err.name === 'AbortError' ? err : new Error(`Failed to spawn synchronized FFmpeg: ${err.message}`));
         });
     });
 }
@@ -315,14 +437,15 @@ async function createSegmentUploader({ root, storage, keyOf, keepLocalFiles = fa
     const ac = new AbortController();
     const ledgerPath = path.join(root, 'uploaded.sf');
     const uploaded = new Set();
-    try {
-        (await fsp.readFile(ledgerPath, 'utf8')).split('\n').filter(Boolean).forEach((k) => uploaded.add(k));
-    } catch { /* first run */ }
+    // uploaded.sf is only a local historical log. It can outlive objects in
+    // cloud storage, so it must never be used as evidence that a key exists.
+    // The caller seeds `uploaded` from the provider's current list instead.
 
     const queued = new Set();
     const lastSeen = new Map();
     const playlistQueues = new Map();
     const jobs = [];
+    const segmentJobs = new Map();
     let failure = null;
     let closed = false;
 
@@ -371,14 +494,15 @@ async function createSegmentUploader({ root, storage, keyOf, keepLocalFiles = fa
     };
 
     const enqueueSegment = (file) => {
-        if (queued.has(file)) return;
+        if (queued.has(file)) return segmentJobs.get(file);
         queued.add(file);
-        jobs.push(
-            limit(async () => {
+        const job = limit(async () => {
                 if (failure || closed) return;
                 await send(file, { remove: true });
-            }).catch(fail)
-        );
+            }).catch(fail);
+        segmentJobs.set(file, job);
+        jobs.push(job);
+        return job;
     };
 
     // a segment is finished once the next one in the same folder appears
@@ -400,13 +524,90 @@ async function createSegmentUploader({ root, storage, keyOf, keepLocalFiles = fa
         get failure() { return failure; },
 
         // call after ffmpeg is done: uploads the last segment of each quality
-        async finishSegments() {
+        async finishSegments(onProgress = () => {}) {
             await watcher.close();
-            for (const f of await walk(root)) {
-                if (path.extname(f) === '.m4s') enqueueSegment(f);
+            // Let uploads already queued by the live watcher finish first. If
+            // we scan before this drain, every in-flight segment looks missing
+            // and gets counted (or queued) a second time.
+            await Promise.all(jobs);
+            if (failure) throw failure;
+
+            const remainingSegments = (await walk(root)).filter((file) =>
+                path.extname(file) === '.m4s' && !uploaded.has(keyOf(file))
+            );
+            console.info('[StreamForge] Final segment flush', {
+                remainingSegments: remainingSegments.length,
+            });
+            const total = remainingSegments.length;
+
+            // Publish each rendition's init once, upload all remaining media
+            // segments concurrently, then publish its final playlist once.
+            // Calling send() for every segment would PUT the same playlist
+            // after every object and can multiply finalization time.
+            const renditionDirs = [...new Set(remainingSegments.map((file) => path.dirname(file)))];
+            for (const dir of renditionDirs) {
+                const initPath = path.join(dir, 'init.mp4');
+                const initKey = keyOf(initPath);
+                if (!uploaded.has(initKey) && await exists(initPath)) {
+                    await withRetry(() => storage.upload(initPath, initKey));
+                    await recordUploadedKey(initKey);
+                }
+            }
+
+            let completed = 0;
+            const batchJobs = remainingSegments.map((file) => {
+                const job = limit(async () => {
+                    const key = keyOf(file);
+                    await withRetry(() => storage.upload(file, key));
+                    await recordUploadedKey(key);
+                    if (!keepLocalFiles) await fsp.unlink(file);
+                }).then(() => {
+                    completed += 1;
+                    onProgress({ completed, total });
+                }).catch(fail);
+                jobs.push(job);
+                return job;
+            });
+            await Promise.all(batchJobs);
+            if (failure) throw failure;
+
+            for (const dir of renditionDirs) {
+                await publishPlaylist(path.join(dir, 'index.m3u8'));
             }
             await Promise.all(jobs);
             if (failure) throw failure;
+            console.info('[StreamForge] Final segment flush complete', {
+                uploadedObjects: uploaded.size,
+            });
+        },
+
+        async finishRendition(renditionDir) {
+            await Promise.all(jobs);
+            if (failure) throw failure;
+
+            const segments = (await walk(renditionDir)).filter((file) =>
+                path.extname(file) === '.m4s' && !uploaded.has(keyOf(file))
+            );
+            const initPath = path.join(renditionDir, 'init.mp4');
+            const initKey = keyOf(initPath);
+            if (!uploaded.has(initKey) && await exists(initPath)) {
+                await withRetry(() => storage.upload(initPath, initKey));
+                await recordUploadedKey(initKey);
+            }
+
+            const uploadJobs = segments.map((file) => {
+                const job = limit(async () => {
+                    const key = keyOf(file);
+                    await withRetry(() => storage.upload(file, key));
+                    await recordUploadedKey(key);
+                    if (!keepLocalFiles) await fsp.unlink(file);
+                }).catch(fail);
+                jobs.push(job);
+                return job;
+            });
+            await Promise.all(uploadJobs);
+            if (failure) throw failure;
+            await publishPlaylist(path.join(renditionDir, 'index.m3u8'));
         },
 
         uploadFile: (file) => limit(() => send(file, { remove: false })),
@@ -452,7 +653,7 @@ async function validateUploaded({ videoRoot, qualities, uploaded, keyOf }) {
 }
 
 // init + segments first, variant playlists next, master/manifest last
-const IGNORE = new Set(['meta.sf', 'uploaded.sf']);
+const IGNORE = new Set(['meta.sf', 'uploaded.sf', '.pipeline-version']);
 const rank = (f) => {
     const b = path.basename(f);
     if (b === 'init.mp4' || b.endsWith('.m4s')) return 0;
@@ -461,30 +662,36 @@ const rank = (f) => {
 };
 
 async function uploadEntryPoints(uploader, root) {
-    const files = (await walk(root)).filter((f) => !IGNORE.has(path.basename(f)));
+    // Init and media segments were uploaded by the segment watcher (and the
+    // final segment flush) before this stage. Re-uploading them here makes the
+    // 99% phase send every large media object to storage a second time.
+    // Only publish the final rewritten playlists and top-level entry points.
+    const files = (await walk(root)).filter((f) =>
+        !IGNORE.has(path.basename(f)) && rank(f) > 1
+    );
     for (const r of [0, 1, 2]) {
         await Promise.all(files.filter((f) => rank(f) === r).map((f) => uploader.uploadFile(f)));
     }
 }
 
-async function loadVideoInfo(filepath, metaPath, cacheRoot) {
-    const st = await fsp.stat(filepath);
+async function loadVideoInfo(filepath, metaPath, cacheRoot, sourceFingerprint, sourceName) {
+    const st = sourceFingerprint || await fsp.stat(filepath).then((stat) => ({ size: stat.size, mtimeMs: stat.mtimeMs }));
     const usable = (v) =>
         v && Number(v.duration) > 0 && Array.isArray(v.qualities) && v.qualities.length > 0;
 
     try {
         const cached = JSON.parse(await fsp.readFile(metaPath, 'utf8'));
-        if (usable(cached) && cached.source?.size === st.size && cached.source?.mtimeMs === st.mtimeMs) {
+        if (usable(cached) && JSON.stringify(cached.source) === JSON.stringify(st)) {
             return cached;
         }
     } catch { /* missing or corrupt: regenerate */ }
 
     let info;
-    try { info = await getVideoInfo(filepath, cacheRoot); }
-    catch (err) { throw new Error(`Failed to read video metadata for ${filepath}: ${err.message}`); }
+    try { info = await getVideoInfo(filepath, cacheRoot, sourceName || path.parse(String(filepath).split('?')[0]).name); }
+    catch (err) { throw new Error(`Failed to read video metadata: ${err.message}`); }
 
-    info = { ...info, source: { size: st.size, mtimeMs: st.mtimeMs } };
-    if (!usable(info)) throw new Error(`No usable video metadata found in ${filepath}`);
+    info = { ...info, source: st };
+    if (!usable(info)) throw new Error(`No usable video metadata found for ${sourceName || safeSourceLabel(filepath)}`);
 
     const tmp = `${metaPath}.tmp`;               // atomic write
     await fsp.writeFile(tmp, JSON.stringify(info, null, 2), 'utf8');
@@ -492,20 +699,30 @@ async function loadVideoInfo(filepath, metaPath, cacheRoot) {
     return info;
 }
 
-async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false) {
+async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false, source = null, onFirstPlayable = null, progressState = { percent: 0 }) {
     await assertReadableVideoFile(filepath);
 
-    const videoName = path.parse(filepath).name;
-    const sourceStat = await fsp.stat(filepath);
-    const outputPrefix = `videos/${videoName}/`;
+    const videoName = source?.videoName || path.parse(source?.key || filepath).name;
+    const reportProgress = (progress) => {
+        const nextPercent = Number(progress.percent);
+        if (Number.isFinite(nextPercent)) {
+            progressState.percent = Math.max(progressState.percent, nextPercent);
+            progress = { ...progress, percent: progressState.percent };
+        }
+        emitProgress(videoPath, progress);
+    };
+    const sourceFingerprint = source?.fingerprint || await fsp.stat(filepath).then((stat) => ({ size: stat.size, mtimeMs: stat.mtimeMs }));
+    const outputPrefix = `.streamforge/${videoName}/`;
     const completionKey = `${outputPrefix}completion.sf`;
     cacheRoot = path.resolve(cacheRoot || getDefaultCacheRoot());
     const videoRoot = path.join(cacheRoot, videoName);
+    const localPipelineMarker = path.join(videoRoot, '.pipeline-version');
     await ensureDir(videoRoot);
 
-    const vidinfo = await loadVideoInfo(filepath, path.join(videoRoot, 'meta.sf'), cacheRoot);
+    const vidinfo = await loadVideoInfo(filepath, path.join(videoRoot, 'meta.sf'), cacheRoot, sourceFingerprint, videoName);
     const duration = Number(vidinfo.duration);
     const qualities = vidinfo.qualities;
+    let forceRebuild = false;
 
     // This durable marker is written only after the complete output has been
     // validated and uploaded. It survives backend restarts and avoids
@@ -515,9 +732,23 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
             const markerText = await storage.read(completionKey);
             if (markerText) {
                 const marker = JSON.parse(markerText);
-                const sameSource = marker.source?.size === sourceStat.size &&
-                    marker.source?.mtimeMs === sourceStat.mtimeMs;
-                if (sameSource && Array.isArray(marker.requiredKeys) && marker.requiredKeys.length > 0) {
+                const localVersion = Number(await fsp.readFile(localPipelineMarker, 'utf8').catch(() => '0'));
+                if (marker.version !== OUTPUT_PIPELINE_VERSION && localVersion !== OUTPUT_PIPELINE_VERSION) {
+                    forceRebuild = true;
+                    console.warn('[StreamForge] Rebuilding output made by an older timestamp pipeline', {
+                        videoName,
+                        foundVersion: marker.version ?? null,
+                        requiredVersion: OUTPUT_PIPELINE_VERSION,
+                    });
+                }
+                const sameSource = JSON.stringify(marker.source) === JSON.stringify(sourceFingerprint) ||
+                    (!source?.remote && marker.source?.size === sourceFingerprint.size &&
+                        marker.source?.mtimeMs === sourceFingerprint.mtimeMs);
+                if (!sameSource) {
+                    forceRebuild = true;
+                    console.warn('[StreamForge] Rebuilding output because the source video changed', { videoName });
+                }
+                if (!forceRebuild && sameSource && Array.isArray(marker.requiredKeys) && marker.requiredKeys.length > 0) {
                     const presentKeys = new Set((await storage.list(outputPrefix)).map((key) =>
                         String(key).replace(/^\/+/, '')
                     ));
@@ -528,7 +759,8 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
                             videoName,
                             objectCount: marker.requiredKeys.length,
                         });
-                        emitProgress(videoPath, { stage: 'Finished', percent: 100 });
+                        onFirstPlayable?.({ videoName, protocol, qualities, skipped: true });
+                        reportProgress({ stage: 'Finished', percent: 100 });
                         return { videoName, qualities, protocol, skipped: true };
                     }
                     console.warn('[StreamForge] S3 completion marker references missing output objects', {
@@ -553,7 +785,7 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
     const expectedSegmentCount = Math.ceil(duration / HLS_SEGMENT_TARGET_SECONDS);
     const remoteState = await validateStorage(
         storage,
-        `videos/${videoName}`,
+        `.streamforge/${videoName}`,
         qualities,
         expectedSegmentCount
     );
@@ -575,10 +807,27 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
         hasManifest: remoteState.hasManifest,
         hasMasterPlaylist: remoteState.hasMasterPlaylist,
     });
-    if (remoteState.complete) {
+    // A partial remote output can contain holes such as 000,001,002,006.
+    // Continuing FFmpeg from that state produces playlists with incompatible
+    // timestamps and leaves the player with an unplayable gap. On the first
+    // attempt, rebuild an incomplete output from segment zero and overwrite
+    // every cloud object. A later retry preserves that new work tree.
+    if (!remoteState.complete && retry === 0) {
+        forceRebuild = true;
+    }
+    if (remoteState.complete && !forceRebuild) {
         const protocol = remoteState.protocol;
-        emitProgress(videoPath, { stage: 'Finished', percent: 100 });
+        onFirstPlayable?.({ videoName, protocol, qualities, skipped: true });
+        reportProgress({ stage: 'Finished', percent: 100 });
         return { videoName, qualities, protocol, skipped: true, verifiedKeys: remoteState.keys };
+    }
+
+    if (forceRebuild) {
+        // Old outputs can contain incompatible timestamp timelines. Rebuild
+        // every local rendition from the source and overwrite its cloud keys.
+        await fsp.rm(videoRoot, { recursive: true, force: true });
+        await ensureDir(videoRoot);
+        await fsp.writeFile(localPipelineMarker, String(OUTPUT_PIPELINE_VERSION), 'utf8');
     }
 
     // S3 is incomplete, so this request will perform actual generation work.
@@ -587,15 +836,25 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
         attempt: retry + 1,
         trigger: retry === 0 ? 'video request' : 'INTERNAL RETRY (previous attempt failed output validation)',
     });
-    clearProgress(videoPath);
-    emitProgress(videoPath, { stage: 'Starting....', percent: 0 });
-    emitProgress(videoPath, { stage: 'Video Information Obtained!!', percent: 0 });
+    if (retry === 0) {
+        clearProgress(videoPath);
+        reportProgress({ stage: 'Starting....', percent: 0 });
+        reportProgress({ stage: 'Video Information Obtained!!', percent: 0 });
+    }
 
     const keyOf = (f) =>
-        `videos/${videoName}/${path.relative(videoRoot, f).split(path.sep).join('/')}`;
-    const uploader = await createSegmentUploader({ root: videoRoot, storage, keyOf, keepLocalFiles });
-    for (const key of remoteState.keys) uploader.uploaded.add(key);
-    const present = async (file) => uploader.uploaded.has(keyOf(file)) || (await exists(file));
+        `.streamforge/${videoName}/${path.relative(videoRoot, f).split(path.sep).join('/')}`;
+    const uploader = await createSegmentUploader({
+        root: videoRoot,
+        storage,
+        keyOf,
+        keepLocalFiles,
+    });
+    if (!forceRebuild) {
+        for (const key of remoteState.keys) uploader.uploaded.add(key);
+    }
+    const present = async (file) =>
+        !forceRebuild && uploader.uploaded.has(keyOf(file)) || (await exists(file));
     let protocol;
     let valid = false;
     let lastPercent = -1;
@@ -603,58 +862,113 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
     try {
         await uploader.ready; // don't start ffmpeg until the watcher is live
 
-        for (let i = 0; i < qualities.length; i++) {
-            const quality = qualities[i];
+        const transcodeQualities = [...qualities].sort((a, b) => a - b);
+        const readyQualities = [];
+        await fsp.writeFile(path.join(videoRoot, 'master.m3u8'), '#EXTM3U\n\n', 'utf8');
+
+        await generateSynchronizedHLS(filepath, transcodeQualities, videoRoot, (current) => {
+            const percent = Math.min(97, Math.floor((current / duration) * 970) / 10);
+            if (percent !== lastPercent) {
+                lastPercent = percent;
+                reportProgress({ stage: 'encoding', percent });
+            }
+        }, uploader.signal);
+        console.info('[StreamForge] Synchronized FFmpeg completed', { qualities: transcodeQualities });
+
+        for (const quality of transcodeQualities) {
             const outputDir = path.join(videoRoot, `${quality}`);
-            const qualityState = remoteState.qualities.find(
-                (state) => String(state.quality) === String(quality)
-            );
-
-            // A previous attempt may have uploaded the init and progress
-            // playlist, then removed completed local segments. Restore those
-            // small control files so getStartsegment can resume from the first
-            // segment that is absent in S3.
-            if (qualityState?.hasInit && !(await exists(path.join(outputDir, 'init.mp4')))) {
-                await storage.download(`${remoteState.prefix}${quality}/init.mp4`, path.join(outputDir, 'init.mp4'));
-            }
-            if (qualityState?.hasPlaylist && !(await exists(path.join(outputDir, 'index.m3u8')))) {
-                await storage.download(`${remoteState.prefix}${quality}/index.m3u8`, path.join(outputDir, 'index.m3u8'));
-            }
-
             await createMasterPlaylist(videoName, quality, cacheRoot);
-
-            if (!(await isQualityComplete(outputDir, present, duration))) {
-                await generateHLSforQuality(
-                    filepath,
-                    quality,
-                    outputDir,
-                    (current, startSeconds) => {
-                        const done = i * duration + startSeconds + current;
-                        const percent = Math.min(99, Math.floor((done / (duration * qualities.length)) * 1000) / 10);
-                        if (percent !== lastPercent) {
-                            lastPercent = percent;
-                            emitProgress(videoPath, { stage: 'encoding', quality, percent });
-                        }
-                    },
-                    uploader.signal,
-                    present,
-                    keepLocalFiles
-                );
-            }
-
-            // runs even for qualities finished in an earlier run (must be idempotent)
             await rewritePlaylist(path.join(outputDir, 'index.m3u8'), videoName, `${quality}`);
+            await uploader.finishRendition(outputDir);
+            readyQualities.push(quality);
         }
+        reportProgress({
+            stage: 'encoding',
+            percent: 97,
+            availableQualities: readyQualities,
+        });
 
         await rewritePlaylist(path.join(videoRoot, 'master.m3u8'), videoName);
 
         protocol = (await generateManifest(videoName, qualities, duration, cacheRoot)) ? 'sf' : 'hls';
 
-        await uploader.finishSegments();
-        valid = await validateUploaded({ videoRoot, qualities, uploaded: uploader.uploaded, keyOf });
+        // In local-cache mode the player can read every synchronized segment
+        // directly from this completed work tree. Do not make its first
+        // manifest request wait for the slower cloud upload/validation phase.
+        if (keepLocalFiles && protocol === 'sf') {
+            console.info('[StreamForge] Local full-quality manifest is ready; continuing cloud upload in background', {
+                videoName,
+                qualities,
+            });
+            onFirstPlayable?.({
+                videoName,
+                qualities,
+                protocol,
+                localReady: true,
+            });
+        }
+
+        reportProgress({ stage: 'uploading', percent: 98 });
+        console.info('[StreamForge] Finalizing transcode output', { videoName, protocol });
+        await uploader.finishSegments(({ completed, total }) => {
+            const percent = total === 0 ? 99 : 98 + completed / total;
+            reportProgress({
+                stage: 'uploading',
+                percent,
+                completedSegments: completed,
+                totalSegments: total,
+            });
+        });
+        // Each rendition's final ENDLIST playlist was published immediately
+        // after its segments were flushed, before moving to the next quality.
+        console.info('[StreamForge] Validating uploaded transcode output', { videoName });
+        const localValidation = await validateUploaded({
+            videoRoot,
+            qualities,
+            uploaded: uploader.uploaded,
+            keyOf,
+        });
+        const cloudValidation = await validateStorage(
+            storage,
+            `.streamforge/${videoName}`,
+            qualities,
+            expectedSegmentCount
+        );
+        const cloudRenditionsComplete = cloudValidation.qualities.every((state) => state.complete);
+        // Cloud storage is the source of truth. The local work directory can
+        // legitimately differ after segments have been uploaded or removed,
+        // so it must not trigger a full re-encode when every rendition has
+        // already been verified in storage.
+        valid = cloudRenditionsComplete;
+        console.info('[StreamForge] Uploaded transcode validation complete', {
+            videoName,
+            valid,
+            localValidation,
+            cloudRenditionsComplete,
+        });
+        if (!localValidation && cloudRenditionsComplete) {
+            console.warn('[StreamForge] Local work validation differed after cloud validation; completing from verified cloud output', {
+                videoName,
+            });
+        }
+        if (!cloudRenditionsComplete) {
+            console.warn('[StreamForge] Cloud rendition validation found missing or incomplete objects', {
+                videoName,
+                qualities: cloudValidation.qualities
+                    .filter((state) => !state.complete)
+                    .map(({ quality, missingSegments, missingKeys, playlistEnded, hasInit, hasPlaylist }) => ({
+                        quality,
+                        missingSegments,
+                        missingKeys,
+                        playlistEnded,
+                        hasInit,
+                        hasPlaylist,
+                    })),
+            });
+        }
 
         if (valid) {
-            emitProgress(videoPath, { stage: 'uploading', percent: 99 });
+            reportProgress({ stage: 'uploading', percent: 99 });
             await uploadEntryPoints(uploader, videoRoot);
         }
     } catch (err) {
@@ -665,23 +979,28 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
 
     if (!valid) {
         if (retry >= 3) throw new Error(`Validation failed for ${videoName} after ${retry + 1} attempts`);
-        console.warn('[StreamForge] INTERNAL RETRY: discarding local output and re-encoding from 0%', {
+        console.warn('[StreamForge] INTERNAL RETRY: validation failed; resuming missing output', {
             videoName,
             nextAttempt: retry + 2,
             maxAttempts: 4,
+            preservingLocalSegments: true,
         });
-        if (!keepLocalFiles) {
-            await fsp.rm(videoRoot, { recursive: true, force: true });
-        }
-        return generateHLSInternal(filepath, videoPath, storage, retry + 1, cacheRoot, keepLocalFiles);
+        // Keep the temporary work tree even when localStorage is disabled.
+        // It is retry state, not the retained playback cache; deleting it here
+        // forced every validation retry to start FFmpeg again at segment zero.
+        console.info('[StreamForge] Retry will inspect existing rendition files before invoking FFmpeg', {
+            videoName,
+            retry: retry + 1,
+        });
+        return generateHLSInternal(filepath, videoPath, storage, retry + 1, cacheRoot, keepLocalFiles, source, onFirstPlayable, progressState);
     }
 
     const requiredKeys = [...uploader.uploaded]
         .filter((key) => key.startsWith(outputPrefix) && key !== completionKey);
     const completionPath = path.join(videoRoot, 'completion.sf');
     await fsp.writeFile(completionPath, JSON.stringify({
-        version: 1,
-        source: { size: sourceStat.size, mtimeMs: sourceStat.mtimeMs },
+        version: OUTPUT_PIPELINE_VERSION,
+        source: sourceFingerprint,
         protocol,
         requiredKeys,
     }), 'utf8');
@@ -697,31 +1016,50 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
     if (!keepLocalFiles) {
         await fsp.rm(videoRoot, { recursive: true, force: true });
     }
-    emitProgress(videoPath, { stage: 'Finished', percent: 100 });
+    reportProgress({ stage: 'Finished', percent: 100 });
     return {
         videoName,
         qualities,
         protocol,
-        verifiedKeys: [...uploader.uploaded].filter((key) => key.startsWith(`videos/${videoName}/`)),
+        verifiedKeys: [...uploader.uploaded].filter((key) => key.startsWith(`.streamforge/${videoName}/`)),
     };
 }
 
-module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false) {
+module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false, source = null, onFirstPlayable = null) {
     const bucket = storage?.impl?.bucket || "local-storage";
-    const activeKey = [bucket, path.resolve(filepath), videoPath].join("|");
+    const sourceIdentity = source?.key || path.resolve(filepath);
+    const activeKey = [bucket, sourceIdentity, videoPath].join("|");
     const existingJob = activeTranscodes.get(activeKey);
     if (existingJob) {
         console.info("[StreamForge] Joining existing transcode request", { videoPath, bucket });
+        const readiness = activeTranscodeReadiness.get(activeKey);
+        if (onFirstPlayable && readiness) {
+            if (readiness.result) onFirstPlayable(readiness.result);
+            else readiness.callbacks.add(onFirstPlayable);
+        }
         return existingJob;
     }
 
+    const readiness = { result: null, callbacks: new Set() };
+    if (onFirstPlayable) readiness.callbacks.add(onFirstPlayable);
+    activeTranscodeReadiness.set(activeKey, readiness);
+    const notifyFirstPlayable = (result) => {
+        if (readiness.result) return;
+        readiness.result = result;
+        for (const callback of readiness.callbacks) {
+            try { callback(result); }
+            catch (err) { console.warn('[StreamForge] First-playable callback failed', err.message); }
+        }
+        readiness.callbacks.clear();
+    };
+
     const job = (async () => {
-        const sourceStat = await fsp.stat(filepath);
-        const completedKey = `${activeKey}|${sourceStat.size}|${sourceStat.mtimeMs}`;
+        const sourceFingerprint = source?.fingerprint || await fsp.stat(filepath).then((stat) => ({ size: stat.size, mtimeMs: stat.mtimeMs }));
+        const completedKey = `${activeKey}|${JSON.stringify(sourceFingerprint)}`;
         const completed = completedTranscodes.get(completedKey);
         if (completed && typeof storage?.list === "function") {
             try {
-                const currentKeys = new Set((await storage.list(`videos/${completed.result.videoName}/`))
+                const currentKeys = new Set((await storage.list(`.streamforge/${completed.result.videoName}/`))
                     .map((key) => String(key).replace(/^\/+/, "")));
                 const missingKeys = completed.verifiedKeys.filter((key) => !currentKeys.has(key));
                 if (missingKeys.length === 0) {
@@ -730,6 +1068,7 @@ module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, 
                         objectCount: completed.verifiedKeys.length,
                     });
                     emitProgress(videoPath, { stage: "Finished", percent: 100 });
+                    notifyFirstPlayable({ ...completed.result, skipped: true });
                     return { ...completed.result, skipped: true };
                 }
                 console.warn("[StreamForge] Completed transcode cache invalidated by missing S3 objects", {
@@ -747,12 +1086,23 @@ module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, 
         }
 
         console.info('[StreamForge] No reusable result; starting transcode job', { videoPath, bucket });
-        const result = await generateHLSInternal(filepath, videoPath, storage, retry, cacheRoot, keepLocalFiles);
+        const result = await generateHLSInternal(
+            filepath,
+            videoPath,
+            storage,
+            retry,
+            cacheRoot,
+            keepLocalFiles,
+            source,
+            notifyFirstPlayable
+        );
         const { verifiedKeys = [], ...publicResult } = result;
         completedTranscodes.set(completedKey, { result: publicResult, verifiedKeys });
+        notifyFirstPlayable(publicResult);
         return publicResult;
     })().finally(() => {
         if (activeTranscodes.get(activeKey) === job) activeTranscodes.delete(activeKey);
+        if (activeTranscodeReadiness.get(activeKey) === readiness) activeTranscodeReadiness.delete(activeKey);
     });
     activeTranscodes.set(activeKey, job);
     return job;

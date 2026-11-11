@@ -12,11 +12,10 @@ class LocalStorage {
 
   normalizeKey(key) {
     let normalized = String(key || '').replace(/\\/g, '/').replace(/^\/+/, '');
-    // Keep the same public key namespace as S3 while storing video outputs
-    // directly under .streamforge/<videoName>/ rather than
-    // .streamforge/videos/<videoName>/.
-    if (normalized === 'videos') normalized = '';
-    else if (normalized.startsWith('videos/')) normalized = normalized.slice('videos/'.length);
+    // Keep the same .streamforge/<videoName>/ key namespace as cloud storage
+    // while mapping it directly beneath the configured local storage root.
+    if (normalized === '.streamforge') normalized = '';
+    else if (normalized.startsWith('.streamforge/')) normalized = normalized.slice('.streamforge/'.length);
 
     const parts = normalized.split('/').filter(Boolean);
     if (parts.some((part) => part === '.' || part === '..')) {
@@ -93,7 +92,7 @@ class LocalStorage {
 
   async list(folderPath = '') {
     const normalizedFolder = String(folderPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    const mapsVideoNamespace = normalizedFolder === 'videos' || normalizedFolder.startsWith('videos/');
+    const mapsVideoNamespace = normalizedFolder === '.streamforge' || normalizedFolder.startsWith('.streamforge/');
     const basePath = this.resolveKey(normalizedFolder);
     const output = [];
 
@@ -112,7 +111,7 @@ class LocalStorage {
           await walk(entryPath);
         } else if (entry.isFile()) {
           const relative = path.relative(this.root, entryPath).split(path.sep).join('/');
-          output.push(mapsVideoNamespace ? `videos/${relative}` : relative);
+          output.push(mapsVideoNamespace ? `.streamforge/${relative}` : relative);
         }
       }
     };

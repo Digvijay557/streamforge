@@ -30,6 +30,10 @@ export class SegmentLoader {
         this.segmentQualityIndices = new Map();
         this.quality = quality;
         this.appendedInitQuality = quality;
+        // Synchronized transcoding keeps every rendition on the same segment
+        // timeline, so Auto and manual switches can use segment boundaries.
+        this.safeAutoQuality = quality;
+        this.allowRenditionSwitching = true;
         this.avgdownloadtime = 0;
         
         this.video = video;
@@ -82,6 +86,14 @@ export class SegmentLoader {
     }
 
     setManualQuality(index) {
+        const requestedQuality = this.qualityDecider?.qualityArray[index]?.quality;
+        if (!this.allowRenditionSwitching && String(requestedQuality) !== String(this.safeAutoQuality)) {
+            console.warn("[SFPlayer][ABR] manual rendition switching is disabled until timestamp-aligned output is available", {
+                requestedQuality,
+                playingQuality: this.safeAutoQuality,
+            });
+            return false;
+        }
         if (!this.qualityDecider?.setManualQuality(index)) return false;
 
         this.manualQualityRevision++;
@@ -112,7 +124,8 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
     this.skipNextQualityDecision = false;
 
     try {
-        for (let attempt = 1; ; attempt++) {
+        const maxAttempts = 3;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             let abandoned = false;
             try {
                 const index = requestedSegment;
@@ -145,12 +158,13 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
         "buffer ahead:", bufferAheadSeconds,
         "reason:", decision.quality
     );
-                    if (decision.quality !== this.appendedInitQuality) {
+                    const selectedQuality = decision.quality;
+                    if (selectedQuality !== this.appendedInitQuality) {
                         // Quality tier changed — each tier has its own init
                         // segment (different codec params/SPS-PPS), so we
                         // must fetch + append the new one before appending
                         // any segment from the new tier, or decode breaks.
-                        const initUrl = `/streamforge/stream/${this.playlist.video.name}/${decision.quality}/init.mp4`;
+                        const initUrl = `/streamforge/stream/${this.playlist.video.name}/${selectedQuality}/init.mp4`;
                         const { response: initResponse } = await this.network.request(
                             initUrl,
                             undefined,
@@ -162,18 +176,18 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
                         this.activeSegmentController = null;
                         console.info("[SFPlayer][MSE] init append started", {
                             fromQuality: this.appendedInitQuality,
-                            toQuality: decision.quality,
+                            toQuality: selectedQuality,
                             bytes: initBytes.byteLength
                         });
                         await this.mediaEngine.appendInit(initBytes);
-                        this.appendedInitQuality = decision.quality;
+                        this.appendedInitQuality = selectedQuality;
                         if (this.manualSwitchPending) return false;
                         console.info("[SFPlayer][MSE] init append completed", {
-                            quality: decision.quality
+                            quality: selectedQuality
                         });
                     }
 
-                    this.quality = decision.quality;
+                    this.quality = selectedQuality;
                 }
                 // ──────────────────────────────────────────────────────────
 
@@ -342,11 +356,18 @@ const skipNextQualityDecision = this.skipNextQualityDecision;
                 }
                 console.warn("[SFPlayer][SegmentLoader] segment attempt failed", {
                     attempt,
+                    maxAttempts,
                     segmentIndex: this.currentSegment,
                     quality: this.quality,
                     name: err?.name,
                     message: err?.message
                 });
+                if (attempt >= maxAttempts) {
+                    throw new Error(
+                        `Segment ${this.currentSegment} failed after ${maxAttempts} attempts: ${err?.message || err}`,
+                        { cause: err }
+                    );
+                }
                 await this.#sleep(attempt);
                 if (this.destroyed || this.currentSegment !== requestedSegment) return false;
             }

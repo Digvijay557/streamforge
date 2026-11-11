@@ -30,6 +30,7 @@ export function safePlay(player) {
     if (playPromise && typeof playPromise.catch === "function") {
         playPromise.catch(err => {
             if (err.name === "NotAllowedError") {
+                player.autoplayBlocked = true;
                 // The initial click may have happened several minutes before
                 // transcoding and segment loading finished. Browsers expire
                 // that user activation, so autoplay is denied even though the
@@ -52,6 +53,13 @@ export function safePlay(player) {
                 );
             }
         });
+        playPromise.then(() => {
+            player.autoplayBlocked = false;
+            player.errorHandler?.clearError();
+            if (player.Gprogess?.textContent.startsWith("Ready —")) {
+                player.Gprogess.classList.add("hidden");
+            }
+        }).catch(() => {});
     }
 }
 
@@ -121,6 +129,103 @@ export function updateGeneration(player) {
 
     const percent = Number(progress.percent) || 0;
 
+    if (percent < 100) {
+        player.classList.add("sf-generating");
+    }
+
+    const refreshCompletedManifest = async () => {
+        if (player._completedManifestRefreshInFlight || player.protocol !== "sf") return;
+        player._completedManifestRefreshInFlight = true;
+        try {
+            const video = normalizeVideoName(player.getAttribute("video"));
+            const { response } = await player.network.request(video, player.MASTER_PLAYLIST_TIMEOUT);
+            const contentType = response.headers.get("Content-Type") || "";
+            if (!contentType.startsWith("application/vnd.streamforge.manifest+json")) return;
+
+            const manifest = await response.json();
+            if (!Array.isArray(manifest.qualities) || manifest.qualities.length === 0) return;
+            console.info("[SFPlayer] Completed manifest response", {
+                qualities: manifest.qualities.map((entry) => entry.id),
+            });
+            player.manifest = manifest;
+            player.currentTimeline = manifest.segments.map(duration => ({ duration }));
+            player.qualities = manifest.qualities.map((entry, index) => ({
+                index,
+                quality: entry.id,
+                bitrate: entry.bandwidth,
+            }));
+            player.qualityCatalog = player.qualities.map((entry) => ({ ...entry }));
+            player.availableQualityIds = player.qualities.map((entry) => String(entry.quality));
+            player.segmentLoader?.setPlaylist(manifest);
+            player.segmentLoader?.qualityDecider?.setQualityArray(
+                player.qualities.map(({ quality, bitrate }) => ({ quality, bitrate }))
+            );
+            insertQualities(player);
+            console.info("[SFPlayer] Loaded completed quality manifest", {
+                qualities: player.qualities.map((entry) => entry.quality),
+            });
+        } catch (error) {
+            console.warn("[SFPlayer] Could not refresh the completed quality manifest", error?.message);
+        } finally {
+            player._completedManifestRefreshInFlight = false;
+        }
+    };
+
+    const requestCompletedManifest = () => {
+        const expected = player.qualityCatalog?.length || 0;
+        const current = player.qualities?.length || 0;
+        if (expected > 0 && current >= expected) return;
+        void refreshCompletedManifest().then(() => {
+            const updated = player.qualities?.length || 0;
+            if (expected > 0 && updated < expected && !player._completedManifestRetryTimer) {
+                player._completedManifestRetryTimer = setTimeout(() => {
+                    player._completedManifestRetryTimer = null;
+                    requestCompletedManifest();
+                }, 3000);
+            }
+        });
+    };
+
+    if (
+        Array.isArray(progress.availableQualities) &&
+        progress.availableQualities.length > 0 &&
+        player._startupRequested &&
+        !player.loaded
+    ) {
+        if (player._startupInProgress) {
+            player._pendingPlayableRecovery = true;
+        } else if (typeof player._startPlayback === "function") {
+            void player._startPlayback();
+        }
+    }
+
+    if (
+        player.protocol === "sf" &&
+        Array.isArray(progress.availableQualities) &&
+        Array.isArray(player.qualityCatalog)
+    ) {
+        const readyIds = [...new Set(progress.availableQualities.map(String))];
+        const previousIds = player.availableQualityIds || [];
+        if (readyIds.length && readyIds.join(",") !== previousIds.join(",")) {
+            const readySet = new Set(readyIds);
+            const available = player.qualityCatalog
+                .filter((entry) => readySet.has(String(entry.quality)))
+                .map((entry, index) => ({ ...entry, index }));
+            if (available.length) {
+                player.availableQualityIds = readyIds;
+                player.qualities = available;
+                player.segmentLoader?.qualityDecider?.setQualityArray(
+                    available.map(({ quality, bitrate }) => ({ quality, bitrate }))
+                );
+                insertQualities(player);
+            }
+        }
+    }
+
+    if (Array.isArray(progress.availableQualities) && progress.availableQualities.length > 1) {
+        requestCompletedManifest();
+    }
+
     console.log("Stage:", progress.stage);
     console.log("Percent:", percent);
     console.log("Quality:", progress.quality);
@@ -132,8 +237,15 @@ export function updateGeneration(player) {
     if (player.Gprogess) {
         player.Gprogess.classList.remove("hidden");
 
-        player.Gprogess.textContent =
-            `${progress.stage || "Processing"} ${progress.quality ?? 0}p`;
+        const stage = progress.stage || "Processing";
+        if (stage === "uploading" && Number.isFinite(progress.totalSegments)) {
+            player.Gprogess.textContent =
+                `Uploading ${progress.completedSegments || 0}/${progress.totalSegments} segments`;
+        } else {
+            player.Gprogess.textContent = progress.quality == null
+                ? `${stage} ${Math.floor(Math.min(99, Math.max(0, percent)))}%`
+                : `${stage} ${progress.quality}p`;
+        }
     }
 
     if (player.progressGeneration) {
@@ -149,19 +261,25 @@ export function updateGeneration(player) {
 
     if (percent >= 100) {
 
+        requestCompletedManifest();
+
         console.log("✅ Generation finished");
         if (player.Gprogess) {
-            player.Gprogess.textContent = "Transcoding complete";
+            player.Gprogess.textContent = player.autoplayBlocked
+                ? "Ready — press Play to start"
+                : "Transcoding complete";
         }
 
         clearTimeout(player.generationHideTimer);
         player.generationHideTimer = setTimeout(() => {
 
+            player.classList.remove("sf-generating");
+
             if (player.progressGeneration) {
                 player.progressGeneration.classList.add("hidden");
             }
 
-            if (player.Gprogess) {
+            if (player.Gprogess && !player.autoplayBlocked) {
                 player.Gprogess.classList.add("hidden");
             }
 

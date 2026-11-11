@@ -1,4 +1,5 @@
 const path = require("path");
+const fsp = require("fs/promises");
 const { generateHLS } = require("../transcoder/ffmpeg");
 const { resolveSourceFile } = require("../storage/source");
 let nextVideoRequestId = 0;
@@ -18,31 +19,77 @@ async function videoHandler(req, res, config = {}, storage) {
 
         const videoPath = `/${videoFile}`;
         const keepLocalFiles = config?.localStorage === true;
-        const result = await generateHLS(
+        let resolvePlayable;
+        const firstPlayable = new Promise((resolve) => { resolvePlayable = resolve; });
+        const generation = generateHLS(
             source.path,
             videoPath,
             storage,
             0,
             config.cache,
-            keepLocalFiles
+            keepLocalFiles,
+            source,
+            resolvePlayable
         );
-        console.info("[StreamForge] Video request transcode resolved", {
+        const generationOutcome = generation.then(
+            (result) => ({ type: 'complete', result }),
+            (error) => {
+                console.error('[StreamForge] Background transcode failed', {
+                    videoName,
+                    error: error.message,
+                });
+                return { type: 'failed', error };
+            }
+        );
+        const outcome = await Promise.race([
+            firstPlayable.then((result) => ({ type: 'playable', result })),
+            generationOutcome,
+        ]);
+        if (outcome.type === 'failed') throw outcome.error;
+        const result = outcome.result;
+
+        console.info("[StreamForge] Video response is ready", {
             requestId,
             videoName,
             skipped: Boolean(result.skipped),
             protocol: result.protocol,
+            firstPlayableRendition: outcome.type === 'playable',
+            fullTranscodeCompleted: outcome.type === 'complete',
         });
         
         const protocol = result.protocol;
         console.log("proto" + protocol);
         const entryPoint = protocol === "sf" ? "manifest.sf" : "master.m3u8";
-        const key = `videos/${videoName}/${entryPoint}`;
-        const content = await storage.read(key);
+        const key = `.streamforge/${videoName}/${entryPoint}`;
+        const localEntryPoint = path.join(
+            path.resolve(config.cache),
+            videoName,
+            entryPoint
+        );
+        const content = result.localReady && config.localStorage === true
+            ? await fsp.readFile(localEntryPoint, "utf8")
+            : await storage.read(key);
 
         if (content == null) {
             throw new Error(`Generated entry point is missing from storage: ${key}`);
         }
+        if (protocol === "sf") {
+            try {
+                const manifest = JSON.parse(content);
+                console.info('[StreamForge] Serving SF manifest', {
+                    videoName,
+                    qualities: manifest.qualities?.map((entry) => entry.id) || [],
+                });
+            } catch (error) {
+                console.warn('[StreamForge] Generated SF manifest is invalid JSON', {
+                    videoName,
+                    error: error.message,
+                });
+            }
+        }
+        if (res.destroyed || res.writableEnded) return;
 
+        res.setHeader('Cache-Control', 'no-store');
         res.type(protocol === "sf"
             ? "application/vnd.streamforge.manifest+json"
             : "application/vnd.apple.mpegurl");

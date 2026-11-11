@@ -20,6 +20,7 @@ export default async function renderData(player){
         quality,
         bitrate: metaData.qualityBitrates?.[quality],
     }));
+    player.qualityCatalog = player.qualities.map((entry) => ({ ...entry }));
     
     insertQualities(player);
     await detectinitialNetwork(player);

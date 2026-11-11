@@ -9,6 +9,7 @@ const {
   PutObjectCommand,
   S3Client,
 } = require('@aws-sdk/client-s3');
+const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 
 class S3Storage {
   constructor({ region, bucket, credentials,endpoint}) {
@@ -47,13 +48,18 @@ async stream(key) {
 }
   
 async download(key, localPath) {
-  const res = await this.s3.send(new GetObjectCommand({
-    Bucket: this.bucket,
-    Key: key,
-  }));
-  await fsp.mkdir(path.dirname(localPath), { recursive: true });
-  await pipeline(res.Body, fs.createWriteStream(localPath));
-  return localPath;
+  const timeoutSignal = AbortSignal.timeout(120000);
+  try {
+    const res = await this.s3.send(new GetObjectCommand({
+      Bucket: this.bucket,
+      Key: key,
+    }), { abortSignal: timeoutSignal });
+    await fsp.mkdir(path.dirname(localPath), { recursive: true });
+    await pipeline(res.Body, fs.createWriteStream(localPath), { signal: timeoutSignal });
+    return localPath;
+  } catch (err) {
+    throw new Error(`S3 download failed for ${key}: ${err.message}`, { cause: err });
+  }
 }
 
 async exists(key) {
@@ -83,6 +89,14 @@ async head(key) {
     throw e;
   }
 }
+
+  async presignedUrl(key, expiresIn = 21600) {
+    return getSignedUrl(
+      this.s3,
+      new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      { expiresIn }
+    );
+  }
 
 async list(folderPath) {
   const prefix = String(folderPath || '').replace(/^\/+/, '');

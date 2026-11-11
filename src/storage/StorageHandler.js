@@ -14,6 +14,7 @@ class Storage {
   head(key)                         { return this.impl.head(key); }
   list(folderPath)                  { return this.impl.list(folderPath); }
   stream(key)                       { return this.impl.stream(key); }
+  presignedUrl(key, expiresIn)      { return this.impl.presignedUrl(key, expiresIn); }
   publicUrl(key)                    { return this.impl.publicUrl(key); }
 }
 

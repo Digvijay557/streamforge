@@ -35,7 +35,7 @@ async function cacheHandler(req, res, config = {}, storage) {
     // off, read from the configured storage provider even if a stale work file
     // happens to remain in the cache directory.
     const localExists = config.localStorage === true && fs.existsSync(cacheFile);
-    const key = `videos/${relativePath.replace(/\\/g, "/")}`;
+    const key = `.streamforge/${relativePath.replace(/\\/g, "/")}`;
     const remoteObject = !localExists && typeof storage?.stream === "function"
         ? await storage.stream(key)
         : null;

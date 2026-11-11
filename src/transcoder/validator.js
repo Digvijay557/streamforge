@@ -69,6 +69,7 @@ async function validateStorage(storage, folderPath, qualities, numberOfSegments)
             hasInit,
             hasPlaylist,
             playlistEnded,
+            playlistIsContiguous,
             complete: hasInit && hasPlaylist && playlistEnded && playlistIsContiguous && missingSegments.length === 0,
         });
     }
@@ -88,6 +89,7 @@ async function validateStorage(storage, folderPath, qualities, numberOfSegments)
                 uploadedSegments: state.uploadedSegments,
                 playlistSegments: state.playlistSegments,
                 missingSegments: state.missingSegments,
+                playlistIsContiguous: state.playlistIsContiguous,
                 hasInit: state.hasInit,
                 hasPlaylist: state.hasPlaylist,
                 playlistEnded: state.playlistEnded,

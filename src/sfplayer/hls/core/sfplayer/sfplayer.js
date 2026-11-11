@@ -118,7 +118,18 @@ getAvailableQualities(){
     } else {
         this.PREFECT_BUFFER = 30; // fallback while ABR isn't active yet (e.g. HLS protocol)
     }
-    let previousBufferEnd = null;
+    let consecutiveNoGrowthAppends = 0;
+    const getBufferedSnapshot = () => {
+        const ranges = [...Array(this.video.buffered.length)].map((_, i) => [
+            this.video.buffered.start(i),
+            this.video.buffered.end(i),
+        ]);
+        return {
+            ranges,
+            totalSeconds: ranges.reduce((sum, [start, end]) => sum + end - start, 0),
+            furthestEnd: ranges.reduce((furthest, [, end]) => Math.max(furthest, end), 0),
+        };
+    };
     while (true) {
         if (this.isSwitchingQuality || !this.segmentLoader || this.segmentLoader.loading) {
             return;
@@ -138,47 +149,12 @@ getAvailableQualities(){
             this.bufferedAhead = bufferEnd - this.video.currentTime;
             console.log("bufferAhead: " + this.bufferedAhead);
             if (this.bufferedAhead >= this.PREFECT_BUFFER) return;
-            if (previousBufferEnd !== null && bufferEnd <= previousBufferEnd + 0.05) {
-                console.log(
-                    [...Array(this.video.buffered.length)].map((_, i) =>
-                        [this.video.buffered.start(i), this.video.buffered.end(i)]
-                    ),
-                    this.segmentLoader.currentSegment
-                );
-                console.warn("[SFPlayer] Stopping buffer fill because the buffered range did not grow.", {
-                    previousBufferEnd,
-                    bufferEnd,
-                    segmentIndex: this.segmentLoader.currentSegment,
-                });
-
-                const v = this.video;
-                const ranges = [...Array(v.buffered.length)].map((_, i) => [v.buffered.start(i), v.buffered.end(i)]);
-                const segmentIndex = this.segmentLoader.currentSegment;
-                let segmentStartTime = 0;
-                for (let i = 0; i < segmentIndex; i++) {
-                    segmentStartTime += this.currentTimeline[i]?.duration ?? 0;
-                }
-                const segmentDuration = this.currentTimeline[segmentIndex]?.duration;
-                console.log("BUFFER DEBUG", {
-                    ranges,
-                    currentTime: v.currentTime,
-                    segmentCount: this.currentTimeline.length,
-                    lastLoadedSegmentIndex: segmentIndex - 1,
-                    nextSegmentIndex: segmentIndex,
-                    nextSegmentStartTime: segmentStartTime,
-                    nextSegmentEndTime: Number.isFinite(segmentDuration)
-                        ? segmentStartTime + segmentDuration
-                        : null
-                });
-                return;
-            }
-            previousBufferEnd = bufferEnd;
-
             const nextIndex = this.segmentLoader.currentSegment;
             const nextSegment = this.currentTimeline[nextIndex];
             if (!nextSegment) return;
 
             try {
+                const beforeAppend = getBufferedSnapshot();
                 const loaded = await this.segmentLoader.loadNext();
                 if (!loaded) {
                     this.emit("timeupdate", {
@@ -189,6 +165,69 @@ getAvailableQualities(){
                 }
 
                 this.loadedDuration += nextSegment.duration;
+                this.errorHandler.clearError();
+                const afterAppend = getBufferedSnapshot();
+                const rangeGrew = afterAppend.totalSeconds > beforeAppend.totalSeconds + 0.05 ||
+                    afterAppend.furthestEnd > beforeAppend.furthestEnd + 0.05;
+
+                if (rangeGrew) {
+                    consecutiveNoGrowthAppends = 0;
+                } else {
+                    consecutiveNoGrowthAppends += 1;
+                    console.warn("[SFPlayer] Segment append completed without extending any buffered range.", {
+                        segmentIndex: nextIndex,
+                        nextSegmentIndex: this.segmentLoader.currentSegment,
+                        consecutiveNoGrowthAppends,
+                        before: beforeAppend,
+                        after: afterAppend,
+                        currentTime: this.video.currentTime,
+                    });
+
+                    // An accepted fMP4 append can overlap an existing decode
+                    // range or leave a timestamp gap. It is not a load
+                    // failure. Continue loading so a following fragment can
+                    // bridge the gap; stopping here was what froze playback
+                    // at the last three fragments of some renditions.
+                    if (consecutiveNoGrowthAppends === 3) {
+                        console.warn("[SFPlayer] Recovering from three non-growing appends by returning to the base rendition.", {
+                            segmentIndex: nextIndex,
+                            ranges: afterAppend.ranges,
+                        });
+                        const loader = this.segmentLoader;
+                        const baseTier = loader.qualityDecider?.qualityArray?.[0];
+                        if (!baseTier) return;
+
+                        this.isSwitchingQuality = true;
+                        try {
+                            const recoveryStart = this.currentTimeline
+                                .slice(0, nextIndex)
+                                .reduce((sum, segment) => sum + (segment?.duration || 0), 0);
+                            // Drop media that is ahead of the playhead. The
+                            // last three fragments did not extend it, so they
+                            // cannot be relied on for the next decode range.
+                            await this.media.remove(Math.max(this.video.currentTime, recoveryStart), Infinity);
+                            loader.qualityDecider.currentQualityIndex = 0;
+                            loader.quality = baseTier.quality;
+                            // Force SegmentLoader to fetch and append the
+                            // base rendition's init before retrying media.
+                            loader.appendedInitQuality = null;
+                            loader.seekToSegment(nextIndex);
+                            for (const index of loader.segmentQualityIndices.keys()) {
+                                if (index >= nextIndex) loader.segmentQualityIndices.delete(index);
+                            }
+                            consecutiveNoGrowthAppends = 0;
+                        } catch (recoveryError) {
+                            this.errorHandler.handleFatalError(new SFPlayerError(
+                                `Could not recover playback after segment ${nextIndex}: ${recoveryError.message}`,
+                                "BUFFER_RECOVERY_FAILURE",
+                                recoveryError
+                            ));
+                            return;
+                        } finally {
+                            this.isSwitchingQuality = false;
+                        }
+                    }
+                }
             } catch (err) {
                 // A switch deliberately aborts an old-rendition request. It
                 // must not turn into a fatal error while the new one starts.

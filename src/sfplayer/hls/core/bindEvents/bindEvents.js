@@ -62,9 +62,17 @@ export default function bindEvents(errorHandler) {
         } finally {
             this._startupInProgress = false;
             this.playBtn.disabled = false;
-
+            if (this.loaded) {
+                this._pendingPlayableRecovery = false;
+            } else if (this._pendingPlayableRecovery) {
+                this._pendingPlayableRecovery = false;
+                queueMicrotask(() => {
+                    if (this.isConnected && !this.loaded) void startPlayback();
+                });
+            }
         }
     };
+    this._startPlayback = startPlayback;
 
     this._onOnline = () => {
         // A network restoration should retry a failed startup, but must not

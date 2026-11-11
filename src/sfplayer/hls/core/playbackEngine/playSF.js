@@ -127,6 +127,7 @@ export default async function playSF(player ,manifest, quality, isLoaded) {
 
             if (firstLoaded) {
                 player.loadedDuration += firstSegmentDuration;
+                player.errorHandler.clearError();
             } else {
                 throw player.errorHandler.handleFatalError( new SFPlayerError(
                     "First segment failed to load",

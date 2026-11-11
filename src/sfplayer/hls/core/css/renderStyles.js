@@ -25,6 +25,32 @@ export default function renderStyles() {
             sans-serif;
     }
 
+    :host(.sf-generating) {
+        animation: sf-generation-violet-glow 2.1s ease-in-out infinite;
+        border-radius: var(--sf-radius);
+    }
+
+    @keyframes sf-generation-violet-glow {
+        0%, 100% {
+            box-shadow:
+                0 0 12px rgba(139, 92, 246, .28),
+                0 0 28px rgba(124, 58, 237, .14);
+        }
+        50% {
+            box-shadow:
+                0 0 22px rgba(167, 139, 250, .7),
+                0 0 52px rgba(124, 58, 237, .4),
+                0 0 88px rgba(109, 40, 217, .2);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        :host(.sf-generating) {
+            animation: none;
+            box-shadow: 0 0 18px rgba(139, 92, 246, .45);
+        }
+    }
+
     * {
         box-sizing: border-box;
     }

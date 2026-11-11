@@ -32,14 +32,8 @@ async function metadataHandler(req, res, config = {}, storage) {
     const useLocalStorage = config.localStorage === true;
     const cacheDirectory = path.resolve(config.cache || getDefaultCacheRoot());
     const metadataPath = path.join(cacheDirectory, videoName, "meta.sf");
-    console.log(metadataPath);
-    console.log(videoFile);
-    
-    
     try {
         const source = await resolveSourceFile(videoFile, config, storage);
-        console.log(source);
-        
         if (!source) return res.status(404).json({ error: `Video not found: ${videoFile}` });
 
         const cloudMetadataKey = source.key
@@ -90,7 +84,7 @@ async function metadataHandler(req, res, config = {}, storage) {
             : null;
         if (!generatedManifest && typeof storage?.read === "function") {
             try {
-                generatedManifest = parseMetadata(await storage.read(`videos/${videoName}/manifest.sf`));
+                generatedManifest = parseMetadata(await storage.read(`.streamforge/${videoName}/manifest.sf`));
             } catch (err) {
                 console.warn("[StreamForge] Generated manifest read failed; using configured bitrate fallback", {
                     videoName,
