@@ -951,12 +951,6 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
                 videoName,
             });
         }
-
-
-
-
-
-        
         if (!cloudRenditionsComplete) {
             console.warn('[StreamForge] Cloud rendition validation found missing or incomplete objects', {
                 videoName,
