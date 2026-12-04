@@ -10,8 +10,8 @@ function createRedisConnection(config = {}) {
     const redis = config.redis || config;
 
     return new IORedis({
-        host: redis.host || '127.0.0.1',
-        port: Number(redis.port || 6379),
+        host: redis.host || process.env.REDIS_HOST || '127.0.0.1',
+        port: Number(redis.port || process.env.REDIS_PORT || 6379),
         ...(redis.username ? { username: redis.username } : {}),
         ...(redis.password ? { password: redis.password } : {}),
         ...(redis.tls ? { tls: redis.tls === true ? {} : redis.tls } : {}),

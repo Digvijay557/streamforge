@@ -1,8 +1,19 @@
 const path = require("path");
 const fsp = require("fs/promises");
-const { generateHLS } = require("../transcoder/ffmpeg");
 const { resolveSourceFile } = require("../storage/source");
+const { QueueEvents } = require('bullmq');
+const {
+    createTranscodeQueue,
+    getTranscodeJobId,
+    TRANSCODE_QUEUE_NAME,
+} = require('../queue/transcode.queue');
+const { createRedisConnection } = require('../queue/redis');
 let nextVideoRequestId = 0;
+
+const transcodeQueue = createTranscodeQueue();
+const transcodeQueueEvents = new QueueEvents(TRANSCODE_QUEUE_NAME, {
+    connection: createRedisConnection(),
+});
 
 async function videoHandler(req, res, config = {}, storage) {
     const requestId = ++nextVideoRequestId;
@@ -18,43 +29,53 @@ async function videoHandler(req, res, config = {}, storage) {
         if (!source) return res.status(404).json({ error: `Video not found: ${videoFile}` });
 
         const videoPath = `/${videoFile}`;
-        const keepLocalFiles = config?.localStorage === true;
-        let resolvePlayable;
-        const firstPlayable = new Promise((resolve) => { resolvePlayable = resolve; });
-        const generation = generateHLS(
-            source.path,
-            videoPath,
-            storage,
-            0,
-            config.cache,
-            keepLocalFiles,
-            source,
-            resolvePlayable
-        );
-        const generationOutcome = generation.then(
-            (result) => ({ type: 'complete', result }),
-            (error) => {
-                console.error('[StreamForge] Background transcode failed', {
-                    videoName,
-                    error: error.message,
-                });
-                return { type: 'failed', error };
+        const jobId = getTranscodeJobId(videoName);
+
+        // A BullMQ completed record can outlive the R2 output. If the output
+        // was manually deleted, discard that stale completed job so the next
+        // request creates a fresh transcode instead of returning a dead result.
+        const existingJob = await transcodeQueue.getJob(jobId);
+        if (existingJob) {
+            const state = await existingJob.getState();
+            if (state === 'completed') {
+                const manifestExists = typeof storage?.exists === 'function'
+                    ? await storage.exists(`.streamforge/${videoName}/manifest.sf`)
+                    : false;
+                if (!manifestExists) {
+                    console.warn('[StreamForge] Removing stale completed transcode job', {
+                        videoName,
+                        jobId,
+                    });
+                    await existingJob.remove();
+                }
             }
+        }
+
+        const job = await transcodeQueue.add(
+            'transcode',
+            {
+                videoFile,
+                videoName,
+                videoPath,
+                runTranscode: true,
+            },
+            { jobId }
         );
-        const outcome = await Promise.race([
-            firstPlayable.then((result) => ({ type: 'playable', result })),
-            generationOutcome,
-        ]);
-        if (outcome.type === 'failed') throw outcome.error;
-        const result = outcome.result;
+        console.info('[StreamForge] Joining or creating transcode job', {
+            requestId,
+            videoName,
+            jobId: job.id,
+        });
+
+        const result = await job.waitUntilFinished(transcodeQueueEvents);
 
         console.info("[StreamForge] Video response is ready", {
             requestId,
             videoName,
             skipped: Boolean(result.skipped),
             protocol: result.protocol,
-            firstPlayableRendition: outcome.type === 'playable',
-            fullTranscodeCompleted: outcome.type === 'complete',
+            workerJobId: job.id,
+            fullTranscodeCompleted: true,
         });
         
         const protocol = result.protocol;

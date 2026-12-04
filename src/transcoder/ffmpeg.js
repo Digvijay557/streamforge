@@ -699,7 +699,7 @@ async function loadVideoInfo(filepath, metaPath, cacheRoot, sourceFingerprint, s
     return info;
 }
 
-async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false, source = null, onFirstPlayable = null, progressState = { percent: 0 }) {
+async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false, source = null, onFirstPlayable = null, progressState = { percent: 0 },onProgress = null) {
     await assertReadableVideoFile(filepath);
 
     const videoName = source?.videoName || path.parse(source?.key || filepath).name;
@@ -709,7 +709,11 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
             progressState.percent = Math.max(progressState.percent, nextPercent);
             progress = { ...progress, percent: progressState.percent };
         }
-        emitProgress(videoPath, progress);
+        if (onProgress) {
+  onProgress(progress);
+} else {
+  emitProgress(videoPath, progress);
+}
     };
     const sourceFingerprint = source?.fingerprint || await fsp.stat(filepath).then((stat) => ({ size: stat.size, mtimeMs: stat.mtimeMs }));
     const outputPrefix = `.streamforge/${videoName}/`;
@@ -992,7 +996,7 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
             videoName,
             retry: retry + 1,
         });
-        return generateHLSInternal(filepath, videoPath, storage, retry + 1, cacheRoot, keepLocalFiles, source, onFirstPlayable, progressState);
+        return generateHLSInternal(filepath, videoPath, storage, retry + 1, cacheRoot, keepLocalFiles, source, onFirstPlayable, progressState, onProgress);
     }
 
     const requiredKeys = [...uploader.uploaded]
@@ -1025,7 +1029,7 @@ async function generateHLSInternal(filepath, videoPath, storage, retry = 0, cach
     };
 }
 
-module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false, source = null, onFirstPlayable = null) {
+module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, retry = 0, cacheRoot = getDefaultCacheRoot(), keepLocalFiles = false, source = null, onFirstPlayable = null , onProgress = null) {
     const bucket = storage?.impl?.bucket || "local-storage";
     const sourceIdentity = source?.key || path.resolve(filepath);
     const activeKey = [bucket, sourceIdentity, videoPath].join("|");
@@ -1067,7 +1071,11 @@ module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, 
                         videoPath,
                         objectCount: completed.verifiedKeys.length,
                     });
-                    emitProgress(videoPath, { stage: "Finished", percent: 100 });
+                    if (onProgress) {
+  onProgress({ stage: "Finished", percent: 100 });
+} else {
+  emitProgress(videoPath, { stage: "Finished", percent: 100 });
+}
                     notifyFirstPlayable({ ...completed.result, skipped: true });
                     return { ...completed.result, skipped: true };
                 }
@@ -1094,7 +1102,9 @@ module.exports.generateHLS = function generateHLS(filepath, videoPath, storage, 
             cacheRoot,
             keepLocalFiles,
             source,
-            notifyFirstPlayable
+            notifyFirstPlayable,
+            undefined,
+            onProgress
         );
         const { verifiedKeys = [], ...publicResult } = result;
         completedTranscodes.set(completedKey, { result: publicResult, verifiedKeys });

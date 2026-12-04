@@ -2,31 +2,25 @@
 
 const express = require("express");
 const path = require("path");
-const { getDefaultCacheRoot } = require("./src/utils/cache-path");
 const streamforge = require("./src/streamforge"); // Change this if your entry file is different
-
+const { createProgressEventBridge } = require('./src/queue/progress.events');
+const runtimeConfig = require('./src/config/runtime.config');
 const app = express();
+
+const progressEvents = createProgressEventBridge();
+
+progressEvents.waitUntilReady()
+  .then(() => {
+    console.log('📡 StreamForge queue progress bridge is connected');
+  })
+  .catch((error) => {
+    console.error('[StreamForge] Could not connect queue progress bridge:', error);
+  });
 
 // StreamForge middleware
 app.use(
     "/streamforge",
-    streamforge({
-        cache: getDefaultCacheRoot(),
-        localStorage:true,
-        source: "test-vids",
-        storage: {
-            provider: "r2",
-             config: {
-                region: "auto",
-                bucket: "diggu-pvtt",
-                credentials: {
-                    accessKeyId: "76fa944be6d6f0c1873047e38b2b1698",
-                    secretAccessKey: "8bb321a775fd2e5bd47e0f625e7e81da840babe3537f0d9f2264e6cd8c00ab9f",
-                },
-                endpoint: "https://bffaecfd011cab0b55f97354e71d11af.r2.cloudflarestorage.com"
-            },
-        }
-    })
+    streamforge(runtimeConfig)
 );
 
 // Serve the player from this same server instead of a workspace live-reload
